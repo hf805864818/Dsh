@@ -1,4 +1,4 @@
-# Publishes the unsigned IPA of a finished "iOS compile" run as a Release asset.
+# Publishes the ad-hoc signed IPA of a finished "iOS compile" run as a Release asset.
 #
 # Kept apart from ios-compile.yml on purpose: that workflow is also called by CI
 # through `workflow_call`, and a called workflow may not ask for more than its
@@ -16,6 +16,9 @@ on:
       run_id:
         description: iOS compile run id to publish
         required: true
+      sha:
+        description: commit SHA the IPA was built from (defaults to the current ref)
+        required: false
 
 permissions:
   contents: write
@@ -38,7 +41,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
-      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
     steps:
       - name: Find the unsigned IPA artifact
         id: find
