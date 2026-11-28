@@ -110,12 +110,28 @@ for framework in "$frameworks"/*.framework; do
   [ -n "$name" ] && [ -f "$framework/$name" ] || fail "$(basename "$framework") has no Info.plist naming its executable"
 done
 
-# The same app as an unsigned .ipa, for a phone: a signing tool (Xcode, or one that signs with
-# an Apple ID) still has to sign it before it installs.
+# Sign the main executable before packing. `--no-codesign` leaves Runner without
+# an entitlements blob; TrollStore then signs it with its minimal default, and
+# `host_list` gets EPERM on every directory outside the container. TrollStore's
+# own re-sign dumps and reuses this blob, so this is the one place the grants have
+# to be written.
+entitlements="$PWD/app/ios/Runner/Runner.entitlements"
+expanded="$RUNNER_TEMP/Runner.entitlements.plist"
+python3 tooling/ios/expand-entitlements.py "$entitlements" "$expanded" \
+  || { fail 'could not expand Runner.entitlements'; exit 1; }
+ldid -S"$expanded" "$app/Runner" || { fail 'ldid could not sign Runner'; exit 1; }
+if ! ldid -e "$app/Runner" | grep -q 'com.apple.private.security.storage.AppDataContainers'; then
+  fail 'Runner was signed without the storage entitlements'
+  exit 1
+fi
+note 'archive entitlements' "$(ldid -e "$app/Runner" | grep -c '<key>') keys, storage grants present"
+
+# The same app as an .ipa, for a phone. The main executable already carries the
+# entitlements TrollStore will preserve; the installer re-signs the frameworks.
 mkdir -p "$RUNNER_TEMP/ipa/Payload"
 cp -R "$app" "$RUNNER_TEMP/ipa/Payload/"
 (cd "$RUNNER_TEMP/ipa" && /usr/bin/ditto -c -k --keepParent Payload "$RUNNER_TEMP/DSH-Go-unsigned.ipa")
-note 'archive ipa' "$(du -h "$RUNNER_TEMP/DSH-Go-unsigned.ipa" | cut -f1), unsigned, in the ios-unsigned-ipa artifact"
+note 'archive ipa' "$(du -h "$RUNNER_TEMP/DSH-Go-unsigned.ipa" | cut -f1), ad-hoc signed for TrollStore, in the ios-unsigned-ipa artifact"
 
 note 'archive' "$( [ "$failed" -eq 0 ] && echo 'looks whole' || echo 'see the errors')"
 exit "$failed"

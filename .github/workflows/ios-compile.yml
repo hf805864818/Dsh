@@ -202,7 +202,7 @@ jobs:
       - name: Install the iSH build tools
         run: |
           # Homebrew ships ld.lld in its own formula now, not with llvm.
-          brew install llvm lld
+          brew install llvm lld ldid
           python3 -m venv "$RUNNER_TEMP/ish-tools"
           "$RUNNER_TEMP/ish-tools/bin/pip" install meson==1.7.2 ninja==1.11.1.4
           echo "$RUNNER_TEMP/ish-tools/bin" >> "$GITHUB_PATH"

@@ -17,6 +17,7 @@
 //     as "this session has no host_list" rather than as an error.
 
 import { createHash } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 
 import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client';
@@ -31,7 +32,25 @@ const CATALOG = new URL('./catalog.json', import.meta.url);
 const catalogSha256 = 'ef8eda379e50324236b929f457d348e02c2671dfa962e0209e06c737f435571a';
 
 /** Directories `host_exec` may run from. A shell is not one of them. */
-const EXEC_DIRECTORIES = ['/bin/', '/usr/bin/', '/usr/sbin/', '/sbin/', '/usr/local/bin/', '/var/jb/usr/bin/', '/var/jb/bin/', '/var/jb/usr/sbin/'];
+function executableDirectories() {
+  const directories = ['/bin/', '/usr/bin/', '/usr/sbin/', '/sbin/', '/usr/local/bin/', '/var/jb/usr/bin/', '/var/jb/bin/', '/var/jb/usr/sbin/'];
+  // RootHide/Relaxin keeps the bootstrap under a random `.jbroot-<hash>` in the
+  // app bundle directory; `/var/jb` does not exist there. The app already
+  // enumerates that directory for its jailbreak probe, so the same grant applies
+  // to host_exec.
+  try {
+    for (const name of readdirSync('/var/containers/Bundle/Application')) {
+      if (!name.startsWith('.jbroot-')) continue;
+      const root = `/var/containers/Bundle/Application/${name}`;
+      directories.push(`${root}/usr/bin/`, `${root}/bin/`, `${root}/usr/sbin/`);
+    }
+  } catch {
+    // Before the storage entitlement is signed in this directory is unreadable.
+  }
+  return directories;
+}
+
+const EXEC_DIRECTORIES = executableDirectories();
 
 function refusal(name, message) {
   return { content: [{ type: 'text', text: `ERR_HOST_${name.toUpperCase()}: ${message}` }], isError: true };

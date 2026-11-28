@@ -388,8 +388,11 @@ private enum PrivilegeProbe {
     var readable: [String] = []
     var denied: [String: Int] = [:]
     for path in candidates {
-      var info = stat()
-      if stat(path, &info) == 0 {
+      // `stat` succeeds outside the container even when `opendir` is denied, so
+      // it cannot answer "can this build list a directory". Enumerate instead:
+      // the five-row host self-test and this probe must agree.
+      if let directory = opendir(path) {
+        closedir(directory)
         readable.append(path)
       } else {
         denied[path] = Int(errno)
@@ -1873,7 +1876,8 @@ final class EngineChannel: NSObject, FlutterStreamHandler {
             "selftestPath": dshHome.appendingPathComponent("host-tools.json").path,
             // A control path: this App's own Documents. If listing that works while
             // /var/mobile/Documents does not, the difference is permission, not code.
-            "appDocuments": filesDirectory.appendingPathComponent("Documents", isDirectory: true).path,
+            "appDocuments": (FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+              ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Documents", isDirectory: true)).path,
           ],
         ])
       }

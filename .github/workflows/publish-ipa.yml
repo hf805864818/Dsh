@@ -75,7 +75,7 @@ jobs:
             gh release upload "$TAG" DSH-Go-unsigned.ipa --clobber --repo "$REPO"
           else
             gh release create "$TAG" --repo "$REPO" --title "DSH Go ${TAG}" --latest=false \
-              --notes "Unsigned IPA built from ${SHA} (run ${RUN_ID})."
+              --notes "IPA built from ${SHA} (run ${RUN_ID}), ad-hoc signed with Runner.entitlements for TrollStore."
             gh release upload "$TAG" DSH-Go-unsigned.ipa --clobber --repo "$REPO"
           fi
           gh release view "$TAG" --repo "$REPO" --json assets \
