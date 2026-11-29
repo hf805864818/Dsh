@@ -45,7 +45,7 @@ function executableDirectories() {
     for (const name of readdirSync('/var/containers/Bundle/Application')) {
       if (!name.startsWith('.jbroot-')) continue;
       const root = `/var/containers/Bundle/Application/${name}`;
-      directories.push(`${root}/usr/bin/`, `${root}/bin/`, `${root}/usr/sbin/`);
+      directories.push(`${root}/usr/local/bin/`, `${root}/usr/bin/`, `${root}/bin/`, `${root}/usr/sbin/`);
     }
   } catch {
     // Before the storage entitlement is signed in this directory is unreadable.

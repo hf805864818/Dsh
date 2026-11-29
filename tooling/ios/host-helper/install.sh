@@ -1,57 +1,75 @@
 #!/bin/sh
-# Install the root Unix-socket host helper on a RootHide/rootless jailbreak.
-# Run as root after installing DSH Go:
-#   sh tooling/ios/host-helper/install.sh
-set -e
-ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
-JBROOT="$(ls -d /var/containers/Bundle/Application/.jbroot-* 2>/dev/null | head -n 1)"
-[ -n "$JBROOT" ] || JBROOT=/var/jb
-DEST=/var/mobile/Documents/DSHGoHostHelper
-mkdir -p "$DEST"
-cp "$ROOT/tooling/ios/host-helper/hosthelper.py" "$DEST/hosthelper.py"
+# Install the DSH Go root helper without dpkg (Filza / NewTerm / SSH).
+# Run as root from the directory that contains dshgo-hosthelper:
+#   sh install.sh
+set -eu
 
-detect_python() {
-  for candidate in "$JBROOT/usr/bin/python3" /usr/bin/python3 /usr/local/bin/python3; do
-    if [ -x "$candidate" ]; then echo "$candidate"; return 0; fi
-  done
-  for candidate in /var/containers/Bundle/Application/*/*.app/PythonRuntime/python3; do
-    if [ -x "$candidate" ]; then echo "$candidate"; return 0; fi
-  done
-  return 1
-}
-
-PY="$(detect_python || true)"
-if [ -z "$PY" ]; then
-  echo "python3 not found. Install python3 from the jailbreak repo (Sileo: python3), then rerun this script." >&2
-  exit 1
+HERE=$(cd "$(dirname "$0")" && pwd)
+if [ "$(id -u)" != "0" ]; then
+    echo "install.sh must run as root" >&2
+    exit 1
 fi
 
-cat > "$DEST/run.sh" <<EOF
-#!/bin/sh
-exec "$PY" "$DEST/hosthelper.py"
-EOF
-chmod 755 "$DEST/run.sh"
+JB=""
+for d in /private/var/containers/Bundle/Application/.jbroot-* \
+         /var/containers/Bundle/Application/.jbroot-* \
+         /var/jb; do
+    if [ -d "$d/Library/LaunchDaemons" ]; then JB="$d"; break; fi
+done
+if [ -z "$JB" ]; then
+    echo "no RootHide/rootless bootstrap found" >&2
+    exit 1
+fi
 
-PLIST="$JBROOT/Library/LaunchDaemons/com.dshgo.hosthelper.plist"
-cat > "$PLIST" <<EOF
+SRC="$HERE/dshgo-hosthelper"
+if [ ! -x "$SRC" ]; then
+    echo "missing $SRC (keep it next to install.sh)" >&2
+    exit 1
+fi
+
+mkdir -p "$JB/usr/libexec" "$JB/Library/LaunchDaemons" "$JB/var/log"
+cp "$SRC" "$JB/usr/libexec/dshgo-hosthelper"
+chmod 755 "$JB/usr/libexec/dshgo-hosthelper"
+chown 0:0 "$JB/usr/libexec/dshgo-hosthelper" 2>/dev/null || true
+
+PKG=com.dshgo.hosthelper
+PLIST="$JB/Library/LaunchDaemons/$PKG.plist"
+cat >"$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.dshgo.hosthelper</string>
-  <key>ProgramArguments</key>
-  <array><string>$DEST/run.sh</string></array>
+  <key>Label</key><string>$PKG</string>
+  <key>ProgramArguments</key><array><string>$JB/usr/libexec/dshgo-hosthelper</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>/var/root</string>
+    <key>PATH</key><string>$JB/usr/local/bin:$JB/usr/bin:$JB/bin:$JB/usr/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/tmp/dshgo-helper.out</string>
-  <key>StandardErrorPath</key><string>/tmp/dshgo-helper.err</string>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$JB/var/log/dshgo-hosthelper.log</string>
+  <key>StandardErrorPath</key><string>$JB/var/log/dshgo-hosthelper.log</string>
   <key>UserName</key><string>root</string>
 </dict>
 </plist>
 EOF
-chown 0:0 "$PLIST"
 chmod 644 "$PLIST"
-"$JBROOT/usr/bin/launchctl" unload "$PLIST" 2>/dev/null || true
-"$JBROOT/usr/bin/launchctl" load -w "$PLIST" || true
-"$JBROOT/usr/bin/launchctl" kickstart -k system/com.dshgo.hosthelper || true
-echo "installed $DEST/hosthelper.py, interpreter $PY, daemon com.dshgo.hosthelper"
+chown 0:0 "$PLIST" 2>/dev/null || true
+
+LCTL=""
+for l in /usr/bin/launchctl /bin/launchctl "$JB/usr/bin/launchctl" "$JB/bin/launchctl"; do
+    if [ -x "$l" ]; then LCTL="$l"; break; fi
+done
+[ -n "$LCTL" ] || { echo "launchctl not found" >&2; exit 1; }
+
+"$LCTL" bootout system/$PKG >/dev/null 2>&1 || true
+"$LCTL" bootout user/501/$PKG >/dev/null 2>&1 || true
+"$LCTL" bootstrap system "$PLIST" 2>/dev/null || "$LCTL" load -w "$PLIST" || true
+"$LCTL" enable system/$PKG >/dev/null 2>&1 || true
+"$LCTL" kickstart -k system/$PKG >/dev/null 2>&1 || true
+
+echo "installed $JB/usr/libexec/dshgo-hosthelper"
+echo "daemon $PKG; log $JB/var/log/dshgo-hosthelper.log"
