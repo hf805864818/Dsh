@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:share_plus/share_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -412,9 +414,8 @@ class MarketCard extends ConsumerWidget {
 
 
 /// Built-in full-access helper entry. The root daemon is not an npm market
-/// package: this card only downloads/opens the installer and reports whether the
-/// helper status file exists. The one root install stays an explicit Sileo/Filza
-/// confirmation.
+/// package: this card downloads the deb, opens the system share sheet so Sileo
+/// or Filza can install it, and then watches for the helper socket.
 class _HelperAccessCard extends StatefulWidget {
   const _HelperAccessCard();
 
@@ -422,31 +423,75 @@ class _HelperAccessCard extends StatefulWidget {
   State<_HelperAccessCard> createState() => _HelperAccessCardState();
 }
 
-class _HelperAccessCardState extends State<_HelperAccessCard> {
+class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindingObserver {
   static const _debUrl =
       'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.0.0_iphoneos-arm64e.deb';
   bool _installed = false;
+  bool _busy = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
   }
 
-  Future<void> _refresh() async {
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_refresh());
+  }
+
+  Future<bool> _socketExists() async {
     final home = Platform.environment['HOME'];
-    if (home == null) return;
-    final file = File('$home/dshgo-helper.sock');
-    final installed = await file.exists();
+    if (home == null) return false;
+    return File('$home/dshgo-helper.sock').exists();
+  }
+
+  Future<void> _refresh() async {
+    final installed = await _socketExists();
     if (mounted) setState(() => _installed = installed);
   }
 
   Future<void> _get() async {
-    final opened = await launchUrl(Uri.parse(_debUrl), mode: LaunchMode.externalApplication);
-    if (!opened && mounted) {
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('无法打开下载页，请在浏览器中打开 GitHub Release。')),
+    if (_busy || _installed) return;
+    setState(() => _busy = true);
+    try {
+      final response = await http.get(Uri.parse(_debUrl));
+      if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
+      final file = File('${Directory.systemTemp.path}/dshgo-helper.deb');
+      await file.writeAsBytes(response.bodyBytes, flush: true);
+      if (!mounted) return;
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path, mimeType: 'application/vnd.debian.binary-package')],
+          text: 'DSH Go 全权限 Helper：用 Sileo 或 Filza 安装。',
+        ),
       );
+      if (!mounted) return;
+      setState(() => _busy = false);
+      unawaited(_pollInstalled());
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('下载失败：$error')),
+      );
+    }
+  }
+
+  Future<void> _pollInstalled() async {
+    for (var i = 0; i < 120; i += 1) {
+      if (await _socketExists()) {
+        if (mounted) setState(() => _installed = true);
+        return;
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
     }
   }
 
@@ -463,9 +508,9 @@ class _HelperAccessCardState extends State<_HelperAccessCard> {
             children: [
               Text('安装 DSH Go 全权限 Helper', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 12),
-              const Text('1. 点“获取”下载 helper deb。'),
-              const Text('2. 用 Sileo 或 Filza 打开并安装。'),
-              const Text('3. 回来点“检测”，再把当前对话切到“完全权限”。'),
+              const Text('1. 点“获取”直接下载 helper deb。'),
+              const Text('2. 在分享面板里选择 Sileo 或 Filza。'),
+              const Text('3. 安装完成后回到这里，会自动显示“已安装”。'),
               const SizedBox(height: 10),
               Text(
                 'root helper 是独立的 LaunchDaemon，必须由 Sileo/Filza 安装一次；普通插件不能静默写 /Library/LaunchDaemons。',
@@ -478,72 +523,42 @@ class _HelperAccessCardState extends State<_HelperAccessCard> {
     );
   }
 
-  Widget _badge(BuildContext context, String text, Color color) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-    decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(8)),
-    child: Text(text, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color)),
-  );
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colors = DshColors.of(context);
+    final label = _installed ? '已安装' : (_busy ? '下载中' : '获取');
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Material(
         color: DshSurfaces.of(context).card.fill,
         clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        child: InkWell(
-          onTap: _guide,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Row(
-              children: [
-                Container(
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: colors.warning.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(Icons.shield_outlined, color: colors.warning),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('DSH Go 全权限 Helper', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 3),
-                      Text(
-                        '独立 root helper · Unix socket · 一次安装',
-                        style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          _badge(context, '越狱', colors.warning),
-                          _badge(context, '高风险', colors.warning),
-                          if (_installed) _badge(context, '已安装', theme.colorScheme.primary),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    FilledButton.tonal(onPressed: _get, child: Text(_installed ? '已安装' : '获取')),
-                    TextButton(onPressed: _refresh, child: const Text('检测')),
-                  ],
-                ),
-              ],
-            ),
+        shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(AppShape.radiusLg)),
+        child: ListPageRow(
+          leading: const PluginAvatar(name: 'dshgo-helper', title: '权', size: 40),
+          leadingWidth: 40,
+          title: 'DSH Go 全权限 Helper',
+          titleStyle: pluginRowTitle(context),
+          badge: Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              const PluginBadge('越狱', tone: PluginBadgeTone.danger),
+              const PluginBadge('高风险', tone: PluginBadgeTone.warning),
+              if (_installed) const PluginBadge('已安装', tone: PluginBadgeTone.official),
+            ],
           ),
+          subtitle: '独立 root helper · Unix socket · 一次安装',
+          subtitleMaxLines: 2,
+          trailing: FilledButton.tonal(
+            onPressed: (_busy || _installed) ? null : _get,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(64, 36),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              textStyle: theme.textTheme.labelLarge,
+            ),
+            child: Text(label),
+          ),
+          onTap: _guide,
         ),
       ),
     );
