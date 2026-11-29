@@ -60,16 +60,36 @@ chmod 644 "$PLIST"
 chown 0:0 "$PLIST" 2>/dev/null || true
 
 LCTL=""
-for l in /usr/bin/launchctl /bin/launchctl "$JB/usr/bin/launchctl" "$JB/bin/launchctl"; do
+for l in /bin/launchctl /usr/bin/launchctl "$JB/bin/launchctl" "$JB/usr/bin/launchctl"; do
     if [ -x "$l" ]; then LCTL="$l"; break; fi
 done
 [ -n "$LCTL" ] || { echo "launchctl not found" >&2; exit 1; }
 
-"$LCTL" bootout system/$PKG >/dev/null 2>&1 || true
-"$LCTL" bootout user/501/$PKG >/dev/null 2>&1 || true
-"$LCTL" bootstrap system "$PLIST" 2>/dev/null || "$LCTL" load -w "$PLIST" || true
-"$LCTL" enable system/$PKG >/dev/null 2>&1 || true
-"$LCTL" kickstart -k system/$PKG >/dev/null 2>&1 || true
+for d in system user/501; do
+    "$LCTL" bootout "$d/$PKG" >/dev/null 2>&1 || true
+done
+if ! "$LCTL" bootstrap system "$PLIST" 2>/dev/null; then
+    "$LCTL" bootstrap user/501 "$PLIST" 2>/dev/null || "$LCTL" load -w "$PLIST" || true
+fi
+for d in system user/501; do
+    "$LCTL" enable "$d/$PKG" >/dev/null 2>&1 || true
+    "$LCTL" kickstart -k "$d/$PKG" >/dev/null 2>&1 || true
+done
+
+Running=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    for d in system user/501; do
+        case "$("$LCTL" print "$d/$PKG" 2>/dev/null)" in
+            *"state = running"*) Running=1; break ;;
+        esac
+    done
+    [ "$Running" = 1 ] && break
+    sleep 1 2>/dev/null || true
+done
 
 echo "installed $JB/usr/libexec/dshgo-hosthelper"
-echo "daemon $PKG; log $JB/var/log/dshgo-hosthelper.log"
+if [ "$Running" = 1 ]; then
+    echo "daemon $PKG is running"
+else
+    echo "daemon $PKG is not running yet; check $JB/var/log/dshgo-hosthelper.log"
+fi

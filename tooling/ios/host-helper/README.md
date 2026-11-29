@@ -6,7 +6,7 @@ App 数据容器里的 Unix socket 提供宿主文件与进程操作。
 ## 为什么是二进制
 
 1.0.x 版本是 Python 脚本，但 RootHide 的 `/usr/bin` 里没有 `python3`，daemon
-拿不到解释器，安装后永远不会启动。1.1.2 改成自包含 Mach-O（arm64 +
+拿不到解释器，安装后永远不会启动。1.1.3 改成自包含 Mach-O（arm64 +
 arm64e），只依赖 libSystem。
 
 ## 安装
@@ -19,7 +19,7 @@ Sileo 安装。deb 已经随 App 内置，不需要联网。
 或手动下载：
 
 ```text
-https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.2_iphoneos-arm64.deb
+https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.3_iphoneos-arm64.deb
 ```
 
 ### 方式二：zip（Filza / NewTerm）
