@@ -29,7 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "1.1.0"
+#define VERSION "1.1.1"
 #define BUNDLE_ID "io.github.ccch1mneyyy.dshgo"
 #define SOCKET_NAME "dshgo-helper.sock"
 #define LOG_PATH "/tmp/dshgo-helper.log"
@@ -40,9 +40,15 @@
 #define RESCAN_SECONDS 3
 
 static char *g_jbroot = NULL;
-static int g_fd = -1;
-static char *g_container = NULL;
-static char *g_sockpath = NULL;
+
+// The App can leave more than one data container behind across reinstalls, and
+// the widget has its own container. Bind every exact match so whichever
+// container the running App sees has a socket.
+#define MAX_CONTAINERS 8
+static char *g_containers[MAX_CONTAINERS];
+static char *g_sockets[MAX_CONTAINERS];
+static int g_fds[MAX_CONTAINERS];
+static int g_bound = 0;
 
 typedef struct {
     char *data;
@@ -620,16 +626,17 @@ static int contains_bundle_id(const char *buffer, size_t length) {
     return 0;
 }
 
-static char *find_container(void) {
+static int scan_containers(char **out, int max) {
     const char *base = "/var/mobile/Containers/Data/Application";
     DIR *dir = opendir(base);
-    if (!dir) return NULL;
-    char *found = NULL;
+    if (!dir) return 0;
+    int count = 0;
     struct dirent *entry;
     while ((entry = readdir(dir)) != NULL) {
         if (entry->d_name[0] == '.') continue;
         char *container = xasprintf("%s/%s", base, entry->d_name);
-        char *meta = container ? xasprintf("%s/.com.apple.mobile_container_manager.metadata.plist", container) : NULL;
+        if (!container) continue;
+        char *meta = xasprintf("%s/.com.apple.mobile_container_manager.metadata.plist", container);
         if (!meta) {
             free(container);
             continue;
@@ -641,16 +648,17 @@ static char *find_container(void) {
             close(fd);
             if (n > 0 && memmem(buffer, (size_t)n, "MCMMetadataIdentifier", strlen("MCMMetadataIdentifier")) &&
                 contains_bundle_id(buffer, (size_t)n)) {
-                found = container;
+                if (count < max) out[count++] = container;
+                else free(container);
                 free(meta);
-                break;
+                continue;
             }
         }
         free(meta);
         free(container);
     }
     closedir(dir);
-    return found;
+    return count;
 }
 
 static int bind_in(const char *container, char **out_path) {
@@ -1115,13 +1123,66 @@ static void serve_client(int client) {
  * rebinds instead of relying on a one-time path. That is what makes the
  * "installed" badge appear without a manual launchctl kickstart.
  */
+static void teardown_all(void) {
+    for (int i = 0; i < g_bound; i++) {
+        if (g_fds[i] >= 0) {
+            close(g_fds[i]);
+            g_fds[i] = -1;
+        }
+        if (g_sockets[i]) {
+            unlink(g_sockets[i]);
+            free(g_sockets[i]);
+            g_sockets[i] = NULL;
+        }
+        free(g_containers[i]);
+        g_containers[i] = NULL;
+    }
+    g_bound = 0;
+}
+
+static int same_bound(char **paths, int count) {
+    if (count != g_bound) return 0;
+    for (int i = 0; i < count; i++) {
+        int found = 0;
+        for (int j = 0; j < g_bound; j++) {
+            if (strcmp(paths[i], g_containers[j]) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) return 0;
+    }
+    return 1;
+}
+
+static void bind_all(char **paths, int count) {
+    teardown_all();
+    for (int i = 0; i < count; i++) {
+        g_containers[i] = paths[i];
+        paths[i] = NULL;
+        g_fds[i] = -1;
+        g_sockets[i] = NULL;
+        int fd = bind_in(g_containers[i], &g_sockets[i]);
+        if (fd < 0) {
+            log_line("bind failed in %s: %s", g_containers[i], strerror(errno));
+        } else {
+            g_fds[i] = fd;
+            log_line("listening %s", g_sockets[i] ? g_sockets[i] : "?");
+        }
+    }
+    g_bound = count;
+}
+
 static void on_terminate(int signal_number) {
     (void)signal_number;
-    if (g_sockpath) unlink(g_sockpath);
+    for (int i = 0; i < g_bound; i++) {
+        if (g_sockets[i]) unlink(g_sockets[i]);
+    }
     _exit(0);
 }
 
 int main(void) {
+    for (int i = 0; i < MAX_CONTAINERS; i++) g_fds[i] = -1;
     signal(SIGPIPE, SIG_IGN);
     // A background job started by a shell can inherit SIGTERM blocked; unblock
     // it so launchctl bootout actually removes the socket.
@@ -1137,62 +1198,46 @@ int main(void) {
              g_jbroot ? g_jbroot : "(none)");
 
     for (;;) {
-        char *current = find_container();
-        if (!current) {
-            if (g_fd >= 0) {
-                close(g_fd);
-                g_fd = -1;
+        char *paths[MAX_CONTAINERS];
+        int count = scan_containers(paths, MAX_CONTAINERS);
+        if (count == 0) {
+            if (g_bound > 0) {
+                teardown_all();
+                log_line("container disappeared; rescanning");
             }
-            if (g_sockpath) {
-                unlink(g_sockpath);
-                free(g_sockpath);
-                g_sockpath = NULL;
-            }
-            free(g_container);
-            g_container = NULL;
-            log_line("container not found; rescanning");
+            sleep(RESCAN_SECONDS);
+            continue;
+        }
+        if (!same_bound(paths, count)) {
+            bind_all(paths, count);
+        }
+        for (int i = 0; i < count; i++) free(paths[i]);
+        if (g_bound == 0) {
             sleep(RESCAN_SECONDS);
             continue;
         }
 
-        int rebind = 0;
-        if (g_fd < 0 || !g_container || strcmp(current, g_container) != 0) {
-            rebind = 1;
-        } else if (access(g_container, F_OK) != 0) {
-            rebind = 1;
-        }
-
-        if (rebind) {
-            if (g_fd >= 0) close(g_fd);
-            if (g_sockpath) {
-                unlink(g_sockpath);
-                free(g_sockpath);
-                g_sockpath = NULL;
-            }
-            g_fd = -1;
-            free(g_container);
-            g_container = current;
-            g_fd = bind_in(g_container, &g_sockpath);
-            if (g_fd < 0) {
-                log_line("bind failed in %s: %s", g_container, strerror(errno));
-                free(g_container);
-                g_container = NULL;
-                sleep(RESCAN_SECONDS);
-                continue;
-            }
-            log_line("listening %s", g_sockpath ? g_sockpath : "?");
-        } else {
-            free(current);
-        }
-
         fd_set readable;
         FD_ZERO(&readable);
-        FD_SET(g_fd, &readable);
+        int max_fd = -1;
+        for (int i = 0; i < g_bound; i++) {
+            if (g_fds[i] < 0) continue;
+            FD_SET(g_fds[i], &readable);
+            if (g_fds[i] > max_fd) max_fd = g_fds[i];
+        }
+        if (max_fd < 0) {
+            sleep(RESCAN_SECONDS);
+            continue;
+        }
         struct timeval timeout = {RESCAN_SECONDS, 0};
-        int ready = select(g_fd + 1, &readable, NULL, NULL, &timeout);
-        if (ready > 0 && FD_ISSET(g_fd, &readable)) {
-            int client = accept(g_fd, NULL, NULL);
-            if (client >= 0) serve_client(client);
+        int ready = select(max_fd + 1, &readable, NULL, NULL, &timeout);
+        if (ready > 0) {
+            for (int i = 0; i < g_bound; i++) {
+                if (g_fds[i] >= 0 && FD_ISSET(g_fds[i], &readable)) {
+                    int client = accept(g_fds[i], NULL, NULL);
+                    if (client >= 0) serve_client(client);
+                }
+            }
         }
     }
     return 0;
