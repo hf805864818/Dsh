@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -185,6 +186,7 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(child: searchField),
+        const SliverToBoxAdapter(child: _HelperAccessCard()),
         ...section(MarketSection.official, l10n.marketSectionOfficial),
         ...section(MarketSection.adapted, l10n.marketSectionAdapted),
         SliverToBoxAdapter(child: _SectionTitle(l10n.marketSectionAll)),
@@ -404,6 +406,146 @@ class MarketCard extends ConsumerWidget {
       subtitleColor: failed != null ? colors.danger : null,
       trailing: PluginInstallButton(status: status, job: job, onPressed: open),
       onTap: open,
+    );
+  }
+}
+
+
+/// Built-in full-access helper entry. The root daemon is not an npm market
+/// package: this card only downloads/opens the installer and reports whether the
+/// helper status file exists. The one root install stays an explicit Sileo/Filza
+/// confirmation.
+class _HelperAccessCard extends StatefulWidget {
+  const _HelperAccessCard();
+
+  @override
+  State<_HelperAccessCard> createState() => _HelperAccessCardState();
+}
+
+class _HelperAccessCardState extends State<_HelperAccessCard> {
+  static const _debUrl =
+      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.0.0_iphoneos-arm64e.deb';
+  bool _installed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+  }
+
+  Future<void> _refresh() async {
+    final home = Platform.environment['HOME'];
+    if (home == null) return;
+    final file = File('$home/dshgo-helper.sock');
+    final installed = await file.exists();
+    if (mounted) setState(() => _installed = installed);
+  }
+
+  Future<void> _get() async {
+    final opened = await launchUrl(Uri.parse(_debUrl), mode: LaunchMode.externalApplication);
+    if (!opened && mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('无法打开下载页，请在浏览器中打开 GitHub Release。')),
+      );
+    }
+  }
+
+  void _guide() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 4, 22, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('安装 DSH Go 全权限 Helper', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 12),
+              const Text('1. 点“获取”下载 helper deb。'),
+              const Text('2. 用 Sileo 或 Filza 打开并安装。'),
+              const Text('3. 回来点“检测”，再把当前对话切到“完全权限”。'),
+              const SizedBox(height: 10),
+              Text(
+                'root helper 是独立的 LaunchDaemon，必须由 Sileo/Filza 安装一次；普通插件不能静默写 /Library/LaunchDaemons。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _badge(BuildContext context, String text, Color color) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+    decoration: BoxDecoration(color: color.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(8)),
+    child: Text(text, style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color)),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = DshColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Material(
+        color: DshSurfaces.of(context).card.fill,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        child: InkWell(
+          onTap: _guide,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: colors.warning.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(Icons.shield_outlined, color: colors.warning),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('DSH Go 全权限 Helper', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 3),
+                      Text(
+                        '独立 root helper · Unix socket · 一次安装',
+                        style: theme.textTheme.bodySmall?.copyWith(color: colors.textTertiary),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          _badge(context, '越狱', colors.warning),
+                          _badge(context, '高风险', colors.warning),
+                          if (_installed) _badge(context, '已安装', theme.colorScheme.primary),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FilledButton.tonal(onPressed: _get, child: Text(_installed ? '已安装' : '获取')),
+                    TextButton(onPressed: _refresh, child: const Text('检测')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
