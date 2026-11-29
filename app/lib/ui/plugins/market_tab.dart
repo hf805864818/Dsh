@@ -433,6 +433,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
       'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.7_iphoneos-arm64.deb';
   bool _installed = false;
   bool _busy = false;
+  bool _waiting = false;
   Timer? _watcher;
 
   @override
@@ -475,7 +476,12 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
       _watcher?.cancel();
       _watcher = null;
     }
-    if (installed != _installed) setState(() => _installed = installed);
+    if (installed != _installed || (installed && _waiting)) {
+      setState(() {
+        _installed = installed;
+        if (installed) _waiting = false;
+      });
+    }
   }
 
   Future<Uint8List> _helperDeb() async {
@@ -491,7 +497,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
   }
 
   Future<void> _get() async {
-    if (_busy || _installed) return;
+    if (_busy || _installed || _waiting) return;
     setState(() => _busy = true);
     try {
       final bytes = await _helperDeb();
@@ -508,7 +514,10 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
         ),
       );
       if (!mounted) return;
-      setState(() => _busy = false);
+      setState(() {
+        _busy = false;
+        _waiting = true;
+      });
       unawaited(_pollInstalled());
     } catch (error) {
       if (!mounted) return;
@@ -520,13 +529,21 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
   }
 
   Future<void> _pollInstalled() async {
-    for (var i = 0; i < 120; i += 1) {
+    // RootHidePatcher converts the arm64 binary to arm64e during the Sileo
+    // install; that can take 2-3 minutes. Keep waiting for ten.
+    for (var i = 0; i < 600; i += 1) {
       if (await _socketExists()) {
-        if (mounted) setState(() => _installed = true);
+        if (mounted) {
+          setState(() {
+            _installed = true;
+            _waiting = false;
+          });
+        }
         return;
       }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
+    if (mounted) setState(() => _waiting = false);
   }
 
   void _guide() {
@@ -544,7 +561,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
               const SizedBox(height: 12),
               const Text('1. 点“获取”，deb 已随 App 内置，直接弹出分享面板。'),
               const Text('2. 在分享面板里选择 Sileo 或 Filza。'),
-              const Text('3. 安装完成后回到这里，会自动显示“已安装”。'),
+              const Text('3. RootHide 转换 arm64→arm64e 可能要 2-3 分钟，卡片会显示“安装中”并持续检查。'),
               const SizedBox(height: 10),
               Text(
                 'root helper 是独立的 LaunchDaemon，必须由 Sileo/Filza 安装一次；普通插件不能静默写 /Library/LaunchDaemons。',
@@ -559,7 +576,11 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
 
   @override
   Widget build(BuildContext context) {
-    final label = _installed ? '已安装' : (_busy ? '下载中' : '获取');
+    final label = _installed
+        ? '已安装'
+        : (_busy
+            ? '下载中'
+            : (_waiting ? '安装中' : '获取'));
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Material(
@@ -586,7 +607,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
             label: label,
             busy: _busy,
             installed: _installed,
-            onPressed: (_busy || _installed) ? null : _get,
+            onPressed: (_busy || _installed || _waiting) ? null : _get,
           ),
           onTap: _guide,
         ),
