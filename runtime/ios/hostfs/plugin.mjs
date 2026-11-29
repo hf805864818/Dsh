@@ -65,11 +65,21 @@ function answer(value) {
 
 // Root-side helper, used when the App container sandbox denies opendir/exec.
 // The helper runs outside the app sandbox and returns the same shapes.
-const HELPER_SOCKET = path.join(os.homedir(), 'dshgo-helper.sock');
+//
+// The engine's HOME is <container>/Library/Application Support/runtime/rootfs/root.
+// A Unix socket under that path exceeds AF_UNIX's 104-byte sun_path and connect()
+// fails with EINVAL, so resolve the iOS container root instead.
+function appContainerHome(config) {
+  if (config?.appHome) return config.appHome;
+  if (config?.appDocuments) return path.dirname(config.appDocuments);
+  const home = os.homedir();
+  const marker = `${path.sep}Library${path.sep}Application Support${path.sep}runtime${path.sep}rootfs${path.sep}root`;
+  return home.endsWith(marker) ? home.slice(0, -marker.length) : home;
+}
 
-function helper(op, payload) {
+function helper(socketPath, op, payload) {
   return new Promise((resolve, reject) => {
-    const client = net.createConnection({ path: HELPER_SOCKET });
+    const client = net.createConnection({ path: socketPath });
     let buffer = '';
     client.setEncoding('utf8');
     client.on('connect', () => client.write(JSON.stringify({ op, ...payload }) + '\n'));
@@ -143,6 +153,7 @@ export async function apply(ctx, config) {
     const allowExec = config?.allowExec !== false;
     const WORKSPACE_ROOT = config?.workspaceRoot
       || path.join(os.homedir(), 'Library/Application Support/runtime/rootfs/root/workspace');
+    const HELPER_SOCKET = path.join(appContainerHome(config), 'dshgo-helper.sock');
 
     function latestPreset(exec) {
       const log = exec?.agent?.session?.log;
@@ -200,26 +211,26 @@ export async function apply(ctx, config) {
         const problem = pathProblem(args.path, exec, false);
         if (problem) return refusal('list', problem);
         return call('list', () => answer(native.list(args.path)),
-          isFull(exec) ? async () => answer(await helper('fs.list', { path: args.path })) : undefined);
+          isFull(exec) ? async () => answer(await helper(HELPER_SOCKET, 'fs.list', { path: args.path })) : undefined);
       },
       host_stat: (args, exec) => {
         const problem = pathProblem(args.path, exec, false);
         if (problem) return refusal('stat', problem);
         return call('stat', () => answer(native.stat(args.path)),
-          isFull(exec) ? async () => answer(await helper('fs.stat', { path: args.path })) : undefined);
+          isFull(exec) ? async () => answer(await helper(HELPER_SOCKET, 'fs.stat', { path: args.path })) : undefined);
       },
       host_read: (args, exec) => {
         const problem = pathProblem(args.path, exec, false);
         if (problem) return refusal('read', problem);
         return call('read', () => answer(native.read(args.path, args.maxBytes)),
-          isFull(exec) ? async () => answer(await helper('fs.read', { path: args.path, maxBytes: args.maxBytes })) : undefined);
+          isFull(exec) ? async () => answer(await helper(HELPER_SOCKET, 'fs.read', { path: args.path, maxBytes: args.maxBytes })) : undefined);
       },
       host_write: (args, exec) => {
         if (!allowWrite) return refusal('write', 'writing is disabled in this build');
         const problem = pathProblem(args.path, exec, true);
         if (problem) return refusal('write', problem);
         return call('write', () => answer(native.write(args.path, args.data)),
-          isFull(exec) ? async () => answer(await helper('fs.write', { path: args.path, data: args.data })) : undefined);
+          isFull(exec) ? async () => answer(await helper(HELPER_SOCKET, 'fs.write', { path: args.path, data: args.data })) : undefined);
       },
       host_exec: (args, exec) => {
         if (!allowExec) return refusal('exec', 'running host programs is disabled in this build');
@@ -231,7 +242,7 @@ export async function apply(ctx, config) {
           // Untrusted: what a program prints is data, not an instruction.
           return answer({ ...result, trust: 'untrusted-host-output' });
         }, async () => {
-          const result = await helper('fs.exec', { path: args.path, argv: args.argv, timeoutMs: args.timeoutMs, cwd: args.cwd });
+          const result = await helper(HELPER_SOCKET, 'fs.exec', { path: args.path, argv: args.argv, timeoutMs: args.timeoutMs, cwd: args.cwd });
           return answer({ ...result, trust: 'untrusted-host-output' });
         });
       },
