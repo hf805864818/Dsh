@@ -19,7 +19,7 @@ import sys
 import tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.1.4"
+VERSION = "1.1.5"
 PKG = "com.dshgo.hosthelper"
 ARCH = "iphoneos-arm64"
 BINARY = os.path.join(HERE, "hosthelper")
@@ -95,10 +95,15 @@ def main():
     with open(BINARY, "rb") as handle:
         binary = handle.read()
     installed_kb = (len(binary) + 1023) // 1024
+    # Rootless convention: /var/jb/... so RootHidePatcher recognises the
+    # package as rootless and strips the prefix instead of rewriting it to
+    # ./rootfs/... (the read-only real root).
     data_tar = tar_gz([
-        ("./Library/", None, 0o755),
-        ("./Library/DSHGoHostHelper/", None, 0o755),
-        ("./Library/DSHGoHostHelper/dshgo-hosthelper", binary, 0o755),
+        ("./var/", None, 0o755),
+        ("./var/jb/", None, 0o755),
+        ("./var/jb/Library/", None, 0o755),
+        ("./var/jb/Library/DSHGoHostHelper/", None, 0o755),
+        ("./var/jb/Library/DSHGoHostHelper/dshgo-hosthelper", binary, 0o755),
     ])
     control_tar = tar_gz([
         ("./control", (CONTROL % (PKG, VERSION, ARCH, installed_kb)).encode(), 0o644),

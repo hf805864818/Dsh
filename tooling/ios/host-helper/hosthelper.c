@@ -29,7 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "1.1.4"
+#define VERSION "1.1.5"
 #define BUNDLE_ID "io.github.ccch1mneyyy.dshgo"
 #define SOCKET_NAME "dshgo-helper.sock"
 #define LOG_PATH "/tmp/dshgo-helper.log"

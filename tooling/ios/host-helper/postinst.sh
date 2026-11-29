@@ -24,8 +24,11 @@ if [ -z "$JB" ]; then
 fi
 
 BIN="$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
-if [ ! -x "$BIN" ] && [ -x /Library/DSHGoHostHelper/dshgo-hosthelper ]; then
-    BIN="$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
+if [ ! -x "$BIN" ] && [ -x "$JB/var/jb/Library/DSHGoHostHelper/dshgo-hosthelper" ]; then
+    BIN="$JB/var/jb/Library/DSHGoHostHelper/dshgo-hosthelper"
+fi
+if [ ! -x "$BIN" ]; then
+    chmod 755 "$BIN" 2>/dev/null || true
 fi
 if [ ! -x "$BIN" ]; then
     log "ERROR: helper binary missing at $JB/Library/DSHGoHostHelper/dshgo-hosthelper"
