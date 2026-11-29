@@ -433,16 +433,23 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
       'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.6_iphoneos-arm64.deb';
   bool _installed = false;
   bool _busy = false;
+  Timer? _watcher;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
+    // Sileo can finish installing while this page is already open, and a
+    // resume event is not guaranteed. Poll until the socket appears.
+    _watcher = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (!_installed) unawaited(_refresh());
+    });
   }
 
   @override
   void dispose() {
+    _watcher?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -453,14 +460,19 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
   }
 
   Future<bool> _socketExists() async {
-    final home = Platform.environment['HOME'];
+    final home = Platform.environment['HOME'] ?? Platform.environment['CFFIXED_USER_HOME'];
     if (home == null) return false;
     return File('$home/dshgo-helper.sock').exists();
   }
 
   Future<void> _refresh() async {
     final installed = await _socketExists();
-    if (mounted) setState(() => _installed = installed);
+    if (!mounted) return;
+    if (installed) {
+      _watcher?.cancel();
+      _watcher = null;
+    }
+    if (installed != _installed) setState(() => _installed = installed);
   }
 
   Future<Uint8List> _helperDeb() async {
