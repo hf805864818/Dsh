@@ -430,7 +430,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
   /// upload. The URL is only a fallback for builds that dropped the asset.
   static const _debAsset = 'assets/helper/dshgo-helper.deb';
   static const _debUrl =
-      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.6_iphoneos-arm64.deb';
+      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.7_iphoneos-arm64.deb';
   bool _installed = false;
   bool _busy = false;
   Timer? _watcher;
@@ -460,9 +460,12 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
   }
 
   Future<bool> _socketExists() async {
-    final home = Platform.environment['HOME'] ?? Platform.environment['CFFIXED_USER_HOME'];
-    if (home == null) return false;
-    return File('$home/dshgo-helper.sock').exists();
+    // RootHide maps "/" to the bootstrap; the helper publishes short
+    // rendezvous sockets at the vroot-visible /var/run and /tmp.
+    for (final path in const ['/var/run/dshgo-helper.sock', '/tmp/dshgo-helper.sock']) {
+      if (await File(path).exists()) return true;
+    }
+    return false;
   }
 
   Future<void> _refresh() async {

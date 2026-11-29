@@ -29,7 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "1.1.6"
+#define VERSION "1.1.7"
 #define BUNDLE_ID "io.github.ccch1mneyyy.dshgo"
 #define SOCKET_NAME "dshgo-helper.sock"
 #define LOG_PATH "/tmp/dshgo-helper.log"
@@ -49,6 +49,15 @@ static char *g_containers[MAX_CONTAINERS];
 static char *g_sockets[MAX_CONTAINERS];
 static int g_fds[MAX_CONTAINERS];
 static int g_bound = 0;
+
+// Short, vroot-visible rendezvous sockets. RootHide apps see "/" as the
+// bootstrap, so "/var/run/dshgo-helper.sock" lands in
+// <jbroot>/private/var/run. The real container socket is hidden from that
+// view, and its vroot path is longer than AF_UNIX's sun_path.
+#define MAX_RENDEZVOUS 4
+static int g_rendezvous_fds[MAX_RENDEZVOUS];
+static char *g_rendezvous_paths[MAX_RENDEZVOUS];
+static int g_rendezvous_count = 0;
 
 typedef struct {
     char *data;
@@ -661,28 +670,21 @@ static int scan_containers(char **out, int max) {
     return count;
 }
 
-static int bind_in(const char *container, char **out_path) {
-    char *path = xasprintf("%s/%s", container, SOCKET_NAME);
-    if (!path) return -1;
+static int bind_unix_path(const char *path) {
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     if (strlen(path) >= sizeof(addr.sun_path)) {
-        free(path);
         errno = ENAMETOOLONG;
         return -1;
     }
     unlink(path);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) {
-        free(path);
-        return -1;
-    }
+    if (fd < 0) return -1;
     addr.sun_family = AF_UNIX;
     strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         int saved = errno;
         close(fd);
-        free(path);
         errno = saved;
         return -1;
     }
@@ -692,12 +694,54 @@ static int bind_in(const char *container, char **out_path) {
         int saved = errno;
         close(fd);
         unlink(path);
+        errno = saved;
+        return -1;
+    }
+    return fd;
+}
+
+static int bind_in(const char *container, char **out_path) {
+    char *path = xasprintf("%s/%s", container, SOCKET_NAME);
+    if (!path) return -1;
+    int fd = bind_unix_path(path);
+    if (fd < 0) {
+        int saved = errno;
         free(path);
         errno = saved;
         return -1;
     }
     *out_path = path;
     return fd;
+}
+
+static void add_rendezvous(const char *path) {
+    if (!path || g_rendezvous_count >= MAX_RENDEZVOUS) return;
+    for (int i = 0; i < g_rendezvous_count; i++) {
+        if (strcmp(g_rendezvous_paths[i], path) == 0) return;
+    }
+    int fd = bind_unix_path(path);
+    if (fd < 0) {
+        log_line("rendezvous bind failed %s: %s", path, strerror(errno));
+        return;
+    }
+    g_rendezvous_paths[g_rendezvous_count] = strdup(path);
+    g_rendezvous_fds[g_rendezvous_count] = fd;
+    g_rendezvous_count++;
+    log_line("rendezvous %s", path);
+}
+
+static void setup_rendezvous(void) {
+    if (g_jbroot) {
+        char *dir = xasprintf("%s/private/var/run", g_jbroot);
+        if (dir) { mkdir(dir, 0755); free(dir); }
+        char *path = xasprintf("%s/private/var/run/%s", g_jbroot, SOCKET_NAME);
+        if (path) { add_rendezvous(path); free(path); }
+        path = xasprintf("%s/private/var/tmp/%s", g_jbroot, SOCKET_NAME);
+        if (path) { add_rendezvous(path); free(path); }
+    }
+    // Non-vroot view and the real fallback.
+    add_rendezvous("/var/run/dshgo-helper.sock");
+    add_rendezvous("/tmp/dshgo-helper.sock");
 }
 
 /* ------------------------------------------------------------------- ops */
@@ -1238,6 +1282,9 @@ static void on_terminate(int signal_number) {
     for (int i = 0; i < g_bound; i++) {
         if (g_sockets[i]) unlink(g_sockets[i]);
     }
+    for (int i = 0; i < g_rendezvous_count; i++) {
+        if (g_rendezvous_paths[i]) unlink(g_rendezvous_paths[i]);
+    }
     _exit(0);
 }
 
@@ -1256,6 +1303,7 @@ int main(void) {
     g_jbroot = find_jbroot();
     log_line("start version=%s uid=%u jbroot=%s", VERSION, (unsigned)getuid(),
              g_jbroot ? g_jbroot : "(none)");
+    setup_rendezvous();
 
     for (;;) {
         char *paths[MAX_CONTAINERS];
@@ -1265,14 +1313,16 @@ int main(void) {
                 teardown_all();
                 log_line("container disappeared; rescanning");
             }
-            sleep(RESCAN_SECONDS);
-            continue;
+            if (g_rendezvous_count == 0) {
+                sleep(RESCAN_SECONDS);
+                continue;
+            }
         }
         if (!same_bound(paths, count)) {
             bind_all(paths, count);
         }
         for (int i = 0; i < count; i++) free(paths[i]);
-        if (g_bound == 0) {
+        if (g_bound == 0 && g_rendezvous_count == 0) {
             sleep(RESCAN_SECONDS);
             continue;
         }
@@ -1285,6 +1335,11 @@ int main(void) {
             FD_SET(g_fds[i], &readable);
             if (g_fds[i] > max_fd) max_fd = g_fds[i];
         }
+        for (int i = 0; i < g_rendezvous_count; i++) {
+            if (g_rendezvous_fds[i] < 0) continue;
+            FD_SET(g_rendezvous_fds[i], &readable);
+            if (g_rendezvous_fds[i] > max_fd) max_fd = g_rendezvous_fds[i];
+        }
         if (max_fd < 0) {
             sleep(RESCAN_SECONDS);
             continue;
@@ -1295,6 +1350,12 @@ int main(void) {
             for (int i = 0; i < g_bound; i++) {
                 if (g_fds[i] >= 0 && FD_ISSET(g_fds[i], &readable)) {
                     int client = accept(g_fds[i], NULL, NULL);
+                    if (client >= 0) serve_client(client);
+                }
+            }
+            for (int i = 0; i < g_rendezvous_count; i++) {
+                if (g_rendezvous_fds[i] >= 0 && FD_ISSET(g_rendezvous_fds[i], &readable)) {
+                    int client = accept(g_rendezvous_fds[i], NULL, NULL);
                     if (client >= 0) serve_client(client);
                 }
             }
