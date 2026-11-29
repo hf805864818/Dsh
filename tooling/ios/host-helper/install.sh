@@ -27,10 +27,10 @@ if [ ! -x "$SRC" ]; then
     exit 1
 fi
 
-mkdir -p "$JB/usr/libexec" "$JB/Library/LaunchDaemons" "$JB/var/log"
-cp "$SRC" "$JB/usr/libexec/dshgo-hosthelper"
-chmod 755 "$JB/usr/libexec/dshgo-hosthelper"
-chown 0:0 "$JB/usr/libexec/dshgo-hosthelper" 2>/dev/null || true
+mkdir -p "$JB/Library/DSHGoHostHelper" "$JB/Library/LaunchDaemons" "$JB/var/log"
+cp "$SRC" "$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
+chmod 755 "$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
+chown 0:0 "$JB/Library/DSHGoHostHelper/dshgo-hosthelper" 2>/dev/null || true
 
 PKG=com.dshgo.hosthelper
 PLIST="$JB/Library/LaunchDaemons/$PKG.plist"
@@ -40,7 +40,7 @@ cat >"$PLIST" <<EOF
 <plist version="1.0">
 <dict>
   <key>Label</key><string>$PKG</string>
-  <key>ProgramArguments</key><array><string>$JB/usr/libexec/dshgo-hosthelper</string></array>
+  <key>ProgramArguments</key><array><string>$JB/Library/DSHGoHostHelper/dshgo-hosthelper</string></array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>HOME</key><string>/var/root</string>
@@ -87,7 +87,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     sleep 1 2>/dev/null || true
 done
 
-echo "installed $JB/usr/libexec/dshgo-hosthelper"
+echo "installed $JB/Library/DSHGoHostHelper/dshgo-hosthelper"
 if [ "$Running" = 1 ]; then
     echo "daemon $PKG is running"
 else

@@ -23,12 +23,12 @@ if [ -z "$JB" ]; then
     exit 1
 fi
 
-BIN="$JB/usr/libexec/dshgo-hosthelper"
-if [ ! -x "$BIN" ] && [ -x /usr/libexec/dshgo-hosthelper ]; then
-    BIN="$JB/usr/libexec/dshgo-hosthelper"
+BIN="$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
+if [ ! -x "$BIN" ] && [ -x /Library/DSHGoHostHelper/dshgo-hosthelper ]; then
+    BIN="$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
 fi
 if [ ! -x "$BIN" ]; then
-    log "ERROR: helper binary missing at $JB/usr/libexec/dshgo-hosthelper"
+    log "ERROR: helper binary missing at $JB/Library/DSHGoHostHelper/dshgo-hosthelper"
     exit 1
 fi
 

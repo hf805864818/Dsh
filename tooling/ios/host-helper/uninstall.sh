@@ -19,7 +19,8 @@ done
 
 if [ -n "$JB" ]; then
     rm -f "$JB/Library/LaunchDaemons/$PKG.plist"
-    rm -f "$JB/usr/libexec/dshgo-hosthelper"
+    rm -f "$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
+    rmdir "$JB/Library/DSHGoHostHelper" 2>/dev/null || true
     rm -f "$JB/var/log/dshgo-hosthelper.log"
 fi
 

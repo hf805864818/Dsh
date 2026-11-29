@@ -12,6 +12,8 @@ if [ "${1:-}" = "remove" ] || [ "${1:-}" = "purge" ]; then
     if [ -n "$JB" ]; then
         rm -f "$JB/Library/LaunchDaemons/$PKG.plist" 2>/dev/null || true
         rm -f "$JB/var/log/dshgo-hosthelper.log" 2>/dev/null || true
+        rm -f "$JB/Library/DSHGoHostHelper/dshgo-hosthelper" 2>/dev/null || true
+        rmdir "$JB/Library/DSHGoHostHelper" 2>/dev/null || true
     fi
     # The daemon's SIGTERM handler unlinks every socket it created. This is a
     # best-effort cleanup for a daemon that died before it could do that.

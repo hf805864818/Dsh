@@ -7,7 +7,7 @@ daemon's PATH has no python3, which is why the 1.0.x script package never
 started.
 
 Layout, for a RootHide/rootless bootstrap:
-  /usr/libexec/dshgo-hosthelper      -> <jbroot>/usr/libexec/dshgo-hosthelper
+  /Library/DSHGoHostHelper/dshgo-hosthelper -> <jbroot>/Library/DSHGoHostHelper/dshgo-hosthelper
   /Library/LaunchDaemons/<pkg>.plist -> written by postinst (also the real path)
 
 Everything is deterministic (fixed mtime, uid/gid 0), so the same inputs give
@@ -19,7 +19,7 @@ import sys
 import tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 PKG = "com.dshgo.hosthelper"
 ARCH = "iphoneos-arm64"
 BINARY = os.path.join(HERE, "hosthelper")
@@ -96,9 +96,9 @@ def main():
         binary = handle.read()
     installed_kb = (len(binary) + 1023) // 1024
     data_tar = tar_gz([
-        ("./usr/", None, 0o755),
-        ("./usr/libexec/", None, 0o755),
-        ("./usr/libexec/dshgo-hosthelper", binary, 0o755),
+        ("./Library/", None, 0o755),
+        ("./Library/DSHGoHostHelper/", None, 0o755),
+        ("./Library/DSHGoHostHelper/dshgo-hosthelper", binary, 0o755),
     ])
     control_tar = tar_gz([
         ("./control", (CONTROL % (PKG, VERSION, ARCH, installed_kb)).encode(), 0o644),

@@ -29,7 +29,7 @@ sh install.sh
 ```
 
 必须用 root 运行。安装脚本会把二进制放到
-`<jbroot>/usr/libexec/dshgo-hosthelper`，在
+`<jbroot>/Library/DSHGoHostHelper/dshgo-hosthelper`，在
 `<jbroot>/Library/LaunchDaemons/com.dshgo.hosthelper.plist` 写 LaunchDaemon，
 然后 bootstrap + kickstart。
 
