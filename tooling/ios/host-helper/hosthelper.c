@@ -29,7 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "1.1.1"
+#define VERSION "1.1.2"
 #define BUNDLE_ID "io.github.ccch1mneyyy.dshgo"
 #define SOCKET_NAME "dshgo-helper.sock"
 #define LOG_PATH "/tmp/dshgo-helper.log"
@@ -861,6 +861,32 @@ static int op_write(const char *path, const char *data, size_t len, sbuf *out, c
     return 0;
 }
 
+static char *resolve_executable(const char *path) {
+    if (access(path, X_OK) == 0) return strdup(path);
+    if (!g_jbroot) return NULL;
+    if (strncmp(path, "/var/jb/", 8) == 0) {
+        char *candidate = xasprintf("%s%s", g_jbroot, path + 7);
+        if (candidate && access(candidate, X_OK) == 0) return candidate;
+        free(candidate);
+        return NULL;
+    }
+    static const char *const prefixes[] = {"/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/local/bin/"};
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+        if (strncmp(path, prefixes[i], strlen(prefixes[i])) != 0) continue;
+        char *candidate = xasprintf("%s%s", g_jbroot, path);
+        if (candidate && access(candidate, X_OK) == 0) return candidate;
+        free(candidate);
+        // RootHide's /bin and /sbin are usually merged into /usr/bin.
+        const char *base = strrchr(path, '/');
+        if (base) {
+            candidate = xasprintf("%s/usr/bin%s", g_jbroot, base);
+            if (candidate && access(candidate, X_OK) == 0) return candidate;
+            free(candidate);
+        }
+    }
+    return NULL;
+}
+
 static int op_exec(const char *path, const jval *argv, long long timeout_ms, const char *cwd,
                    sbuf *out, char **error) {
     if (!path_allowed(path)) {
@@ -882,6 +908,16 @@ static int op_exec(const char *path, const jval *argv, long long timeout_ms, con
     }
     args[argc + 1] = NULL;
 
+    // The App allow-lists /bin and /usr/bin, but on iOS those are nearly
+    // empty; the real tools live in the bootstrap. Fall back to the jbroot
+    // copy so `host_exec("/bin/sh", ...)` works without the caller knowing the
+    // randomized prefix.
+    char *resolved = resolve_executable(path);
+    if (!resolved) {
+        free(args);
+        return fail(error, "%s: %s", path, strerror(ENOENT));
+    }
+
     long long timeout = timeout_ms > 0 ? timeout_ms : 30000;
     if (timeout < 100) timeout = 100;
     if (timeout > 300000) timeout = 300000;
@@ -893,6 +929,7 @@ static int op_exec(const char *path, const jval *argv, long long timeout_ms, con
     if (out_fd < 0 || err_fd < 0) {
         if (out_fd >= 0) close(out_fd);
         if (err_fd >= 0) close(err_fd);
+        free(resolved);
         free(args);
         return fail(error, "%s", strerror(errno));
     }
@@ -925,8 +962,31 @@ static int op_exec(const char *path, const jval *argv, long long timeout_ms, con
     };
 
     pid_t pid = 0;
-    int spawn_error = posix_spawn(&pid, path, &actions, NULL, args, envp);
+    // iOS has no posix_spawn_file_actions_addchdir_np, so change the daemon's
+    // cwd around the synchronous spawn. The daemon is single-threaded and the
+    // child inherits it at fork time.
+    char saved_cwd[4096];
+    int have_cwd = 0;
+    if (cwd && cwd[0]) {
+        if (getcwd(saved_cwd, sizeof(saved_cwd))) {
+            if (chdir(cwd) == 0) {
+                have_cwd = 1;
+            } else {
+                int saved = errno;
+                posix_spawn_file_actions_destroy(&actions);
+                free(resolved);
+                free(path_env);
+                free(args);
+                unlink(out_path);
+                unlink(err_path);
+                return fail(error, "%s", strerror(saved));
+            }
+        }
+    }
+    int spawn_error = posix_spawn(&pid, resolved, &actions, NULL, args, envp);
+    if (have_cwd) chdir(saved_cwd);
     posix_spawn_file_actions_destroy(&actions);
+    free(resolved);
     free(path_env);
     free(args);
     if (spawn_error != 0) {

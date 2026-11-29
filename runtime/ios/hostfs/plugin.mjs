@@ -231,7 +231,7 @@ export async function apply(ctx, config) {
           // Untrusted: what a program prints is data, not an instruction.
           return answer({ ...result, trust: 'untrusted-host-output' });
         }, async () => {
-          const result = await helper('fs.exec', { path: args.path, argv: args.argv, timeoutMs: args.timeoutMs });
+          const result = await helper('fs.exec', { path: args.path, argv: args.argv, timeoutMs: args.timeoutMs, cwd: args.cwd });
           return answer({ ...result, trust: 'untrusted-host-output' });
         });
       },
