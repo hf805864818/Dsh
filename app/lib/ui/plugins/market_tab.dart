@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:share_plus/share_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -424,8 +426,11 @@ class _HelperAccessCard extends StatefulWidget {
 }
 
 class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindingObserver {
+  /// Shipped inside the IPA, so "获取" works with no network and no release
+  /// upload. The URL is only a fallback for builds that dropped the asset.
+  static const _debAsset = 'assets/helper/dshgo-helper.deb';
   static const _debUrl =
-      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.0.0_iphoneos-arm64e.deb';
+      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.0.1_all.deb';
   bool _installed = false;
   bool _busy = false;
 
@@ -458,18 +463,32 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
     if (mounted) setState(() => _installed = installed);
   }
 
+  Future<Uint8List> _helperDeb() async {
+    try {
+      final data = await rootBundle.load(_debAsset);
+      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    } catch (_) {
+      // Asset missing from this build: fall back to the release download.
+      final response = await http.get(Uri.parse(_debUrl));
+      if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
+      return response.bodyBytes;
+    }
+  }
+
   Future<void> _get() async {
     if (_busy || _installed) return;
     setState(() => _busy = true);
     try {
-      final response = await http.get(Uri.parse(_debUrl));
-      if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
+      final bytes = await _helperDeb();
       final file = File('${Directory.systemTemp.path}/dshgo-helper.deb');
-      await file.writeAsBytes(response.bodyBytes, flush: true);
+      await file.writeAsBytes(bytes, flush: true);
       if (!mounted) return;
       await SharePlus.instance.share(
         ShareParams(
-          files: [XFile(file.path, mimeType: 'application/vnd.debian.binary-package')],
+          // No mimeType: the sheet then resolves the .deb uniform type
+          // identifier that Sileo/Filza register, instead of a MIME string
+          // iOS does not know and silently downgrades to public.data.
+          files: [XFile(file.path)],
           text: 'DSH Go 全权限 Helper：用 Sileo 或 Filza 安装。',
         ),
       );
@@ -508,7 +527,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
             children: [
               Text('安装 DSH Go 全权限 Helper', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 12),
-              const Text('1. 点“获取”直接下载 helper deb。'),
+              const Text('1. 点“获取”，deb 已随 App 内置，直接弹出分享面板。'),
               const Text('2. 在分享面板里选择 Sileo 或 Filza。'),
               const Text('3. 安装完成后回到这里，会自动显示“已安装”。'),
               const SizedBox(height: 10),
@@ -525,14 +544,13 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final label = _installed ? '已安装' : (_busy ? '下载中' : '获取');
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Material(
         color: DshSurfaces.of(context).card.fill,
         clipBehavior: Clip.antiAlias,
-        shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(AppShape.radiusLg)),
+        shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusLg),
         child: ListPageRow(
           leading: const PluginAvatar(name: 'dshgo-helper', title: '权', size: 40),
           leadingWidth: 40,
@@ -549,16 +567,66 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
           ),
           subtitle: '独立 root helper · Unix socket · 一次安装',
           subtitleMaxLines: 2,
-          trailing: FilledButton.tonal(
+          trailing: _HelperButton(
+            label: label,
+            busy: _busy,
+            installed: _installed,
             onPressed: (_busy || _installed) ? null : _get,
-            style: FilledButton.styleFrom(
-              minimumSize: const Size(64, 36),
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              textStyle: theme.textTheme.labelLarge,
-            ),
-            child: Text(label),
           ),
           onTap: _guide,
+        ),
+      ),
+    );
+  }
+}
+
+
+/// The helper card's action button, styled exactly like [PluginInstallButton]
+/// so the built-in section and the market rows read as one list.
+class _HelperButton extends StatelessWidget {
+  const _HelperButton({required this.label, required this.busy, required this.installed, this.onPressed});
+
+  final String label;
+  final bool busy;
+  final bool installed;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final colors = DshColors.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final track = dark ? Colors.white.withValues(alpha: 0.09) : scheme.onSurface.withValues(alpha: 0.06);
+    final fg = installed ? colors.textTertiary : scheme.primary;
+    return FilledButton.tonal(
+      style: FilledButton.styleFrom(
+        backgroundColor: installed ? Colors.transparent : track,
+        foregroundColor: fg,
+        minimumSize: const Size(68, 30),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+        shape: const StadiumBorder(),
+        elevation: 0,
+        textStyle: theme.textTheme.labelLarge?.copyWith(fontSize: 13.5),
+      ),
+      onPressed: onPressed,
+      child: AnimatedSwitcher(
+        duration: AppMotion.of(context, AppMotion.quick),
+        child: Row(
+          key: ValueKey(label),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (busy) ...[
+              SizedBox.square(
+                dimension: 12,
+                child: CircularProgressIndicator(strokeWidth: 1.8, strokeCap: StrokeCap.round, color: fg),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(label),
+          ],
         ),
       ),
     );

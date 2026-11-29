@@ -177,6 +177,9 @@ flutter:
     - assets/engine/auth/siwc/
     # 社区 hub content shipped with the app (lib/state/community_state.dart),
     # shown until a newer community.json is fetched.
+    # The root helper .deb shipped inside the IPA; the market card shares it
+    # to Sileo/Filza instead of asking the user to download it again.
+    - assets/helper/
     - assets/community/
     # Glass-gradient feature tiles (lib/ui/common/feature_tile.dart), 288px WebP.
     # The vector styles' SVG masters in assets/tiles/ are not bundled.
