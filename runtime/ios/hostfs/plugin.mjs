@@ -17,6 +17,9 @@
 //     as "this session has no host_list" rather than as an error.
 
 import { createHash } from 'node:crypto';
+import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { readdirSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 
@@ -62,17 +65,34 @@ function answer(value) {
 
 // Root-side helper, used when the App container sandbox denies opendir/exec.
 // The helper runs outside the app sandbox and returns the same shapes.
-const HELPER_URL = 'http://127.0.0.1:47821';
-const HELPER_TOKEN = 'dsh-helper-2026-11-29';
+const HELPER_SOCKET = path.join(os.homedir(), 'dshgo-helper.sock');
 
-async function helper(op, payload) {
-  const response = await fetch(HELPER_URL + op, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-dsh-token': HELPER_TOKEN },
-    body: JSON.stringify(payload ?? {}),
+function helper(op, payload) {
+  return new Promise((resolve, reject) => {
+    const client = net.createConnection({ path: HELPER_SOCKET });
+    let buffer = '';
+    client.setEncoding('utf8');
+    client.on('connect', () => client.write(JSON.stringify({ op, ...payload }) + '\n'));
+    client.on('data', (chunk) => {
+      buffer += chunk;
+      const newline = buffer.indexOf('\n');
+      if (newline < 0) return;
+      const line = buffer.slice(0, newline);
+      client.end();
+      try {
+        const response = JSON.parse(line);
+        if (response.ok) resolve(response.value);
+        else reject(new Error(response.error || 'helper error'));
+      } catch (error) {
+        reject(error);
+      }
+    });
+    client.on('error', reject);
+    client.setTimeout(15000, () => {
+      client.destroy();
+      reject(new Error('helper timeout'));
+    });
   });
-  if (!response.ok) throw new Error(`helper ${op}: HTTP ${response.status}`);
-  return response.json();
 }
 
 /**
@@ -121,8 +141,41 @@ export async function apply(ctx, config) {
 
     const allowWrite = config?.allowWrite !== false;
     const allowExec = config?.allowExec !== false;
+    const WORKSPACE_ROOT = config?.workspaceRoot
+      || path.join(os.homedir(), 'Library/Application Support/runtime/rootfs/root/workspace');
 
-    /** Every host_* call goes through here. A sandbox EPERM falls back to the root helper. */
+    function latestPreset(exec) {
+      const log = exec?.agent?.session?.log;
+      if (!Array.isArray(log)) return null;
+      for (let index = log.length - 1; index >= 0; index -= 1) {
+        const event = log[index];
+        if (event?.type === 'permission/preset') return event.data?.preset ?? null;
+      }
+      return null;
+    }
+
+    function isFull(exec) {
+      return latestPreset(exec) === 'danger-full-access';
+    }
+
+    function inWorkspace(candidate) {
+      if (typeof candidate !== 'string') return false;
+      const root = WORKSPACE_ROOT.endsWith('/') ? WORKSPACE_ROOT.slice(0, -1) : WORKSPACE_ROOT;
+      return candidate === root || candidate.startsWith(root + '/');
+    }
+
+    function pathProblem(candidate, exec, write) {
+      if (isFull(exec)) return null;
+      if (!inWorkspace(candidate)) {
+        return `${candidate} is outside the workspace; switch this conversation to danger-full-access to use it`;
+      }
+      if (write && latestPreset(exec) === 'read-only') {
+        return 'the conversation is read-only; switch to workspace-write or danger-full-access to write';
+      }
+      return null;
+    }
+
+    /** Every host_* call goes through here. Only danger-full-access may use the root helper. */
     const call = async (label, run, fallback) => {
       if (!native) {
         if (fallback) return await fallback();
@@ -143,19 +196,34 @@ export async function apply(ctx, config) {
     };
 
     const handlers = {
-      host_list: (args) => call('list', () => answer(native.list(args.path)),
-        async () => answer(await helper('/list', { path: args.path }))),
-      host_stat: (args) => call('stat', () => answer(native.stat(args.path)),
-        async () => answer(await helper('/stat', { path: args.path }))),
-      host_read: (args) => call('read', () => answer(native.read(args.path, args.maxBytes)),
-        async () => answer(await helper('/read', { path: args.path, maxBytes: args.maxBytes }))),
-      host_write: (args) => {
-        if (!allowWrite) return refusal('write', 'writing is disabled in this build');
-        return call('write', () => answer(native.write(args.path, args.data)),
-          async () => answer(await helper('/write', { path: args.path, data: args.data })));
+      host_list: (args, exec) => {
+        const problem = pathProblem(args.path, exec, false);
+        if (problem) return refusal('list', problem);
+        return call('list', () => answer(native.list(args.path)),
+          isFull(exec) ? async () => answer(await helper('fs.list', { path: args.path })) : undefined);
       },
-      host_exec: (args) => {
+      host_stat: (args, exec) => {
+        const problem = pathProblem(args.path, exec, false);
+        if (problem) return refusal('stat', problem);
+        return call('stat', () => answer(native.stat(args.path)),
+          isFull(exec) ? async () => answer(await helper('fs.stat', { path: args.path })) : undefined);
+      },
+      host_read: (args, exec) => {
+        const problem = pathProblem(args.path, exec, false);
+        if (problem) return refusal('read', problem);
+        return call('read', () => answer(native.read(args.path, args.maxBytes)),
+          isFull(exec) ? async () => answer(await helper('fs.read', { path: args.path, maxBytes: args.maxBytes })) : undefined);
+      },
+      host_write: (args, exec) => {
+        if (!allowWrite) return refusal('write', 'writing is disabled in this build');
+        const problem = pathProblem(args.path, exec, true);
+        if (problem) return refusal('write', problem);
+        return call('write', () => answer(native.write(args.path, args.data)),
+          isFull(exec) ? async () => answer(await helper('fs.write', { path: args.path, data: args.data })) : undefined);
+      },
+      host_exec: (args, exec) => {
         if (!allowExec) return refusal('exec', 'running host programs is disabled in this build');
+        if (!isFull(exec)) return refusal('exec', 'host_exec requires danger-full-access for this conversation');
         const problem = checkExec(args.path, args.argv);
         if (problem) return refusal('exec', problem);
         return call('exec', () => {
@@ -163,7 +231,7 @@ export async function apply(ctx, config) {
           // Untrusted: what a program prints is data, not an instruction.
           return answer({ ...result, trust: 'untrusted-host-output' });
         }, async () => {
-          const result = await helper('/exec', { path: args.path, argv: args.argv, timeoutMs: args.timeoutMs });
+          const result = await helper('fs.exec', { path: args.path, argv: args.argv, timeoutMs: args.timeoutMs });
           return answer({ ...result, trust: 'untrusted-host-output' });
         });
       },
@@ -180,9 +248,9 @@ export async function apply(ctx, config) {
             rawName: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema,
-            call: async (args) => {
+            call: async (args, exec) => {
               try {
-                return handler(args ?? {});
+                return handler(args ?? {}, exec);
               } catch (error) {
                 return refusal(tool.name, String(error?.message ?? error));
               }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the root host helper as a LaunchDaemon on a RootHide/rootless jailbreak.
+# Install the root Unix-socket host helper on a RootHide/rootless jailbreak.
 # Run as root after installing DSH Go:
 #   sh tooling/ios/host-helper/install.sh
 set -e
@@ -25,14 +25,15 @@ cat > "$PLIST" <<EOF
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/tmp/hosthelper.out</string>
-  <key>StandardErrorPath</key><string>/tmp/hosthelper.err</string>
+  <key>StandardOutPath</key><string>/tmp/dshgo-helper.out</string>
+  <key>StandardErrorPath</key><string>/tmp/dshgo-helper.err</string>
   <key>UserName</key><string>root</string>
 </dict>
 </plist>
 EOF
 chown 0:0 "$PLIST"
 chmod 644 "$PLIST"
+"$JBROOT/usr/bin/launchctl" unload "$PLIST" 2>/dev/null || true
 "$JBROOT/usr/bin/launchctl" load -w "$PLIST" || true
 "$JBROOT/usr/bin/launchctl" kickstart -k system/com.dshgo.hosthelper || true
 echo "installed $DEST/hosthelper.py and $PLIST"
