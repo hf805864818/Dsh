@@ -12,31 +12,44 @@ log() {
     echo "[dshgo-hosthelper] $*" >>"$LOG" 2>/dev/null || true
 }
 
-JB=""
+JB_RAW=""
 for d in /private/var/containers/Bundle/Application/.jbroot-* \
          /var/containers/Bundle/Application/.jbroot-* \
          /var/jb; do
-    if [ -d "$d/Library/LaunchDaemons" ]; then JB="$d"; break; fi
+    if [ -d "$d/Library/LaunchDaemons" ]; then JB_RAW="$d"; break; fi
 done
-if [ -z "$JB" ]; then
+if [ -z "$JB_RAW" ]; then
     log "ERROR: no RootHide/rootless bootstrap found"
     exit 1
 fi
 
+# Relaxin/RootHide maintainer scripts see the real root at /rootfs. launchd
+# runs in the real view, where /rootfs does not exist, so ProgramArguments
+# must use the real path. Keep the raw path for checks inside this view.
+JB="$JB_RAW"
+case "$JB" in
+    /rootfs/*) JB="${JB#/rootfs}" ;;
+esac
+log "bootstrap raw=$JB_RAW real=$JB"
+
 BIN="$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
-if [ ! -x "$BIN" ] && [ -x "$JB/var/jb/Library/DSHGoHostHelper/dshgo-hosthelper" ]; then
+BIN_CHECK="$JB_RAW/Library/DSHGoHostHelper/dshgo-hosthelper"
+if [ ! -x "$BIN_CHECK" ] && [ -x "/rootfs$JB/Library/DSHGoHostHelper/dshgo-hosthelper" ]; then
+    BIN_CHECK="/rootfs$JB/Library/DSHGoHostHelper/dshgo-hosthelper"
+fi
+if [ ! -x "$BIN_CHECK" ] && [ -x "$JB_RAW/var/jb/Library/DSHGoHostHelper/dshgo-hosthelper" ]; then
     BIN="$JB/var/jb/Library/DSHGoHostHelper/dshgo-hosthelper"
+    BIN_CHECK="$JB_RAW/var/jb/Library/DSHGoHostHelper/dshgo-hosthelper"
 fi
-if [ ! -x "$BIN" ]; then
-    chmod 755 "$BIN" 2>/dev/null || true
+if [ ! -x "$BIN_CHECK" ]; then
+    chmod 755 "$BIN_CHECK" 2>/dev/null || true
 fi
-if [ ! -x "$BIN" ]; then
-    log "ERROR: helper binary missing at $JB/Library/DSHGoHostHelper/dshgo-hosthelper"
+if [ ! -x "$BIN_CHECK" ]; then
+    log "ERROR: helper binary missing (real=$BIN check=$BIN_CHECK)"
     exit 1
 fi
 
-mkdir -p "$JB/var/log" 2>/dev/null || true
-mkdir -p /var/log 2>/dev/null || true
+mkdir -p "$JB_RAW/var/log" "$JB/var/log" /var/log 2>/dev/null || true
 
 write_plist() {
     plist="$1"
@@ -69,7 +82,7 @@ EOF
 }
 
 PLISTS=""
-for p in "/Library/LaunchDaemons/$PKG.plist" "$JB/Library/LaunchDaemons/$PKG.plist"; do
+for p in "/Library/LaunchDaemons/$PKG.plist" "$JB_RAW/Library/LaunchDaemons/$PKG.plist"; do
     if write_plist "$p"; then PLISTS="$PLISTS $p"; fi
 done
 

@@ -430,7 +430,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
   /// upload. The URL is only a fallback for builds that dropped the asset.
   static const _debAsset = 'assets/helper/dshgo-helper.deb';
   static const _debUrl =
-      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.5_iphoneos-arm64.deb';
+      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.6_iphoneos-arm64.deb';
   bool _installed = false;
   bool _busy = false;
 
