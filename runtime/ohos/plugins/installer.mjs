@@ -56,9 +56,21 @@ async function download(node, path, options, budget) {
   }
 }
 
+// npm rewrites a string `bin` into `{ "<name>": path }` in the registry
+// metadata, but the tarball keeps whatever the author published. image-size
+// 2.0.1+ publishes the string form, so a strict compare rejects a package npm
+// itself installs without complaint. Compare the normalized shape.
+function normalizedBin(name, value) {
+  if (typeof value !== 'string') return value;
+  const base = name.slice(name.lastIndexOf('/') + 1);
+  return { [base]: value };
+}
+
 function checkManifest(expected, actual) {
   for (const field of manifestFields) {
-    if (!isDeepStrictEqual(expected[field], actual[field]))
+    const left = field === 'bin' ? normalizedBin(expected.name, expected[field]) : expected[field];
+    const right = field === 'bin' ? normalizedBin(expected.name, actual[field]) : actual[field];
+    if (!isDeepStrictEqual(left, right))
       throw registryError(`${expected.name}: archive manifest differs from locked ${field}`);
   }
 }
