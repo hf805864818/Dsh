@@ -55,7 +55,11 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> with WidgetsBindi
     // since, in the terminal or by the agent: read it again, quietly.
     // The host manifest changes in the repo, not here: refresh it when it is
     // older than the TTL, so a new helper version shows up without a restart.
-    unawaited(ref.read(hostPackagesProvider.notifier).refreshIfStale());
+    // Deferred: refresh() writes provider state, which Riverpod forbids during
+    // initState / build (the widget tests catch it).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(ref.read(hostPackagesProvider.notifier).refreshIfStale());
+    });
     if (ref.read(installedPluginsProvider).hasValue) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
