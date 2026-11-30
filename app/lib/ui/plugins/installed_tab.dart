@@ -344,125 +344,34 @@ class InstalledHostPackagesCard extends ConsumerStatefulWidget {
   ConsumerState<InstalledHostPackagesCard> createState() => _InstalledHostPackagesCardState();
 }
 
-class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackagesCard>
-    with WidgetsBindingObserver {
-  final Map<String, HostPackageState> _states = <String, HostPackageState>{};
-  final DpkgStatusReader _dpkg = DpkgStatusReader();
-  Timer? _watcher;
-  bool _paused = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    unawaited(_refresh());
-    // 5 秒一次就够：Sileo 装完到卡片更新晚一点比后台空转省电。
-    _watcher = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_tick()));
-  }
-
-  @override
-  void dispose() {
-    _watcher?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _paused = state != AppLifecycleState.resumed;
-    if (!_paused) unawaited(_refresh());
-  }
-
-  Future<void> _tick() async {
-    if (_paused || !mounted) return;
-    final route = ModalRoute.of(context);
-    if (route != null && !route.isCurrent) return;
-    await _refresh();
-  }
-
-  Future<void> _refresh() async {
-    final catalog = ref.read(hostPackagesProvider).value;
-    if (catalog == null) return;
-    final installed = await _dpkg.read();
-    final next = <String, HostPackageState>{};
-    for (final package in catalog.packages) {
-      // dsh / link 没有 dpkg 包，也没有自己的端口；已安装页只列系统组件。
-      if (package.kind != HostPackageKind.deb) continue;
-      // dpkg 读不到时（沙箱、路径不对）也要探活：装好的 helper 不能显示成没装。
-      final running = (installed == null || installed.containsKey(package.package))
-          ? await probeHelperVersion(host: package.host, port: package.port)
-          : null;
-      next[package.id] = resolveHostPackageState(package, installed: installed, runningVersion: running);
-    }
-    if (!mounted) return;
-    setState(() {
-      _states
-        ..clear()
-        ..addAll(next);
-    });
-  }
-
-  /// 已装、包没了但进程还在、以及判不出来的，列在已安装页；其余不在这里重复。
-  List<(HostPackage, HostPackageState)> get _listed {
-    final catalog = ref.watch(hostPackagesProvider).value;
-    final rows = <(HostPackage, HostPackageState)>[];
-    for (final package in catalog?.packages ?? const <HostPackage>[]) {
-      if (package.kind != HostPackageKind.deb) continue;
-      final state = _states[package.id];
-      if (state == null) continue;
-      if (state.isInstalled || state.status == HostPackageStatus.orphaned || state.status == HostPackageStatus.unknown) {
-        rows.add((package, state));
-      }
-    }
-    return rows;
-  }
-
-  String _subtitle(HostPackage package, HostPackageState state) {
-    final version = state.installedVersion ?? state.runningVersion ?? '未知';
-    return switch (state.status) {
-      HostPackageStatus.installed => state.runningVersion == null ? '版本 $version · 未运行' : '版本 $version · 运行中',
-      HostPackageStatus.outdated => '已装 ${state.installedVersion} · 可更新到 ${package.version}',
-      HostPackageStatus.orphaned => '包已卸载，进程残留（${state.runningVersion ?? '版本未知'}）',
-      HostPackageStatus.notInstalled => '未安装',
-      HostPackageStatus.unknown => '状态待确认',
-    };
-  }
-
-  Widget _trailing(HostPackageState state, bool offline) => Row(
-    mainAxisSize: MainAxisSize.min,
-    spacing: 4,
-    children: [
-      if (offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
-      if (state.status == HostPackageStatus.outdated)
-        const PluginBadge('可更新', tone: PluginBadgeTone.warning)
-      else if (state.status == HostPackageStatus.orphaned)
-        const PluginBadge('残留进程', tone: PluginBadgeTone.danger)
-      else if (state.status == HostPackageStatus.installed)
-        const PluginBadge('已安装', tone: PluginBadgeTone.official)
-      else
-        const PluginBadge('待确认', tone: PluginBadgeTone.warning),
-    ],
-  );
-
+class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackagesCard> {
   @override
   Widget build(BuildContext context) {
+    // One dpkg/probe stream feeds both this card and the market card, so
+    // 「已安装」 and 「获取」 can never disagree about the same package.
     final snapshot = ref.watch(hostPackagesProvider);
     final catalog = snapshot.value;
     final offline = catalog?.source == 'asset';
+    final stateRead = ref.watch(hostPackageStatesProvider);
+    final states = stateRead.value;
     final packages = [
       for (final package in catalog?.packages ?? const <HostPackage>[])
         if (package.kind == HostPackageKind.deb) package,
     ];
-    final listed = _listed;
+    final listed = <(HostPackage, HostPackageState)>[
+      for (final package in packages)
+        if (states?[package.id] case final state?)
+          if (state.isInstalled ||
+              state.status == HostPackageStatus.orphaned ||
+              state.status == HostPackageStatus.unknown)
+            (package, state),
+    ];
 
     // 系统组件这一组永远出现：装没装、判不判得出来，用户都要看得见。
-    // 之前「没有数据就整块消失」，结果 helper 明明在跑，已安装页却什么都没有。
     final children = <Widget>[];
-    if (catalog == null) {
+    if (catalog == null || states == null) {
       children.add(
         ListPageRow(
-          // No spinner: an indeterminate indicator never settles, and the
-          // golden tests' pumpAndSettle would time out on it.
           leading: const SizedBox.square(
             dimension: 40,
             child: Icon(AppIcons.refresh, size: 20),
@@ -470,11 +379,22 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
           leadingWidth: 40,
           title: '正在检查',
           titleStyle: pluginRowTitle(context),
-          subtitle: snapshot.hasError ? '清单读取失败，点这里重试' : '读取本地 helper 状态',
-          trailing: snapshot.hasError
-              ? TextButton(onPressed: () => ref.invalidate(hostPackagesProvider), child: const Text('重试'))
+          subtitle: snapshot.hasError || stateRead.hasError ? '清单读取失败，点这里重试' : '读取本地 helper 状态',
+          trailing: snapshot.hasError || stateRead.hasError
+              ? TextButton(
+                  onPressed: () {
+                    if (snapshot.hasError) ref.invalidate(hostPackagesProvider);
+                    if (stateRead.hasError) ref.invalidate(hostPackageStatesProvider);
+                  },
+                  child: const Text('重试'),
+                )
               : null,
-          onTap: snapshot.hasError ? () => ref.invalidate(hostPackagesProvider) : null,
+          onTap: snapshot.hasError || stateRead.hasError
+              ? () {
+                  if (snapshot.hasError) ref.invalidate(hostPackagesProvider);
+                  if (stateRead.hasError) ref.invalidate(hostPackageStatesProvider);
+                }
+              : null,
         ),
       );
     } else if (listed.isEmpty) {
@@ -512,4 +432,31 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
       child: ListPageCard(title: '系统组件', children: children),
     );
   }
+
+  String _subtitle(HostPackage package, HostPackageState state) {
+    final version = state.installedVersion ?? state.runningVersion ?? '未知';
+    return switch (state.status) {
+      HostPackageStatus.installed => state.runningVersion == null ? '版本 $version · 未运行' : '版本 $version · 运行中',
+      HostPackageStatus.outdated => '已装 ${state.installedVersion} · 可更新到 ${package.version}',
+      HostPackageStatus.orphaned => '包已卸载，进程残留（${state.runningVersion ?? '版本未知'}）',
+      HostPackageStatus.notInstalled => '未安装',
+      HostPackageStatus.unknown => '状态待确认',
+    };
+  }
+
+  Widget _trailing(HostPackageState state, bool offline) => Row(
+    mainAxisSize: MainAxisSize.min,
+    spacing: 4,
+    children: [
+      if (offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
+      if (state.status == HostPackageStatus.outdated)
+        const PluginBadge('可更新', tone: PluginBadgeTone.warning)
+      else if (state.status == HostPackageStatus.orphaned)
+        const PluginBadge('残留进程', tone: PluginBadgeTone.danger)
+      else if (state.status == HostPackageStatus.installed)
+        const PluginBadge('已安装', tone: PluginBadgeTone.official)
+      else
+        const PluginBadge('待确认', tone: PluginBadgeTone.warning),
+    ],
+  );
 }

@@ -37,6 +37,7 @@ class PluginsScreen extends ConsumerStatefulWidget {
 class _PluginsScreenState extends ConsumerState<PluginsScreen> with WidgetsBindingObserver {
   PluginsTab _tab = PluginsTab.installed;
   bool _refreshing = false;
+  Timer? _retry;
 
   @override
   void initState() {
@@ -60,13 +61,22 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> with WidgetsBindi
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(ref.read(hostPackagesProvider.notifier).refreshIfStale());
     });
-    if (ref.read(installedPluginsProvider).hasValue) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        rereadNativeContributions(ref);
+    // Even when the earlier read failed (a transient disconnect), opening
+    // the page must try again: otherwise the tab stays on 「离线 · 上次结果」
+    // until the whole app restarts.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      rereadNativeContributions(ref);
+      unawaited(ref.read(installedPluginsProvider.notifier).refresh().catchError((Object _) {}));
+    });
+    // A failed read leaves the cache on screen. Retry while the page is open
+    // instead of waiting for an app restart.
+    _retry = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!mounted) return;
+      if (ref.read(installedPluginsProvider).hasError) {
         unawaited(ref.read(installedPluginsProvider.notifier).refresh().catchError((Object _) {}));
-      });
-    }
+      }
+    });
   }
 
   Future<void> _selectTab(PluginsTab tab) async {
@@ -75,10 +85,14 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> with WidgetsBindi
     }
     if (mounted && _tab != tab) setState(() => _tab = tab);
     unawaited(ref.read(hostPackagesProvider.notifier).refreshIfStale());
+    if (tab == PluginsTab.installed) {
+      unawaited(ref.read(installedPluginsProvider.notifier).refresh().catchError((Object _) {}));
+    }
   }
 
   @override
   void dispose() {
+    _retry?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -87,6 +101,7 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> with WidgetsBindi
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(ref.read(hostPackagesProvider.notifier).refreshIfStale());
+      unawaited(ref.read(installedPluginsProvider.notifier).refresh().catchError((Object _) {}));
     }
   }
 

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
@@ -358,84 +359,116 @@ Map<String, String> parseDpkgStatusText(String text) {
 /// 这和「读到了但没这个包」是两回事：前者不能把已装的说成未安装。
 ///
 /// RootHide 的 dpkg 库可能在 jbroot/Library/dpkg，也可能在 private/var/lib/dpkg；
-/// 先试固定路径，再在 `/var/containers/Bundle/Application/.jbroot-*` 下找。
+/// 先找 `/var/containers/Bundle/Application/.jbroot-*`，再退回固定路径，并把
+/// 所有读到的数据库合并（jbroot 优先），避免系统库把 jbroot 的包盖掉。
 class DpkgStatusReader {
-  String? _path;
-  DateTime? _modified;
-  Map<String, String>? _cache;
-
-  /// 找不到数据库时别每 2 秒重扫一遍 jbroot 目录；两分钟后再试。
+  final Map<String, DateTime> _modified = {};
+  final Map<String, Map<String, String>> _byPath = {};
+  List<String> _paths = const [];
+  bool _scanned = false;
   DateTime? _failedAt;
 
+  /// Every readable dpkg database, merged with the jbroot one first.
+  ///
+  /// RootHide's App vroot may expose `/var/lib/dpkg/status` (the system
+  /// database, no helper) while the helper lives in the jbroot database.
+  /// Reading only the first existing file made the same package alternate
+  /// between 已安装 and 未安装 depending on which vroot the process saw.
   Future<Map<String, String>?> read() async {
-    final path = _path ?? await _locate();
-    if (path == null) return null;
-    try {
-      final stat = await File(path).stat();
-      if (_modified == stat.modified) return _cache;
-      final text = await File(path).readAsString();
-      if (!text.contains('Package:')) return null;
-      _cache = parseDpkgStatusText(text);
-      _modified = stat.modified;
-      _path = path;
-      return _cache;
-    } catch (_) {
-      _path = null;
-      _failedAt = DateTime.now();
-      return null;
-    }
-  }
-
-  Future<String?> _locate() async {
-    final now = DateTime.now();
-    if (_failedAt != null && now.difference(_failedAt!) < const Duration(minutes: 2)) return null;
-    for (final path in dpkgStatusPaths) {
+    if (!_scanned) await _locateAll();
+    if (_paths.isEmpty) return null;
+    final merged = <String, String>{};
+    var any = false;
+    for (final path in _paths) {
       try {
-        if (await File(path).exists()) {
-          _failedAt = null;
-          return path;
+        final stat = await File(path).stat();
+        var map = _byPath[path];
+        if (map == null || _modified[path] != stat.modified) {
+          final text = await File(path).readAsString();
+          if (!text.contains('Package:')) continue;
+          map = parseDpkgStatusText(text);
+          _byPath[path] = map;
+          _modified[path] = stat.modified;
+        }
+        any = true;
+        for (final entry in map.entries) {
+          merged.putIfAbsent(entry.key, () => entry.value);
         }
       } catch (_) {
-        continue;
+        _byPath.remove(path);
+        _modified.remove(path);
       }
     }
+    return any ? merged : null;
+  }
+
+  Future<void> _locateAll() async {
+    final now = DateTime.now();
+    if (_failedAt != null && now.difference(_failedAt!) < const Duration(minutes: 2)) return;
+    final paths = <String>[];
+    void add(String path) {
+      if (!paths.contains(path)) paths.add(path);
+    }
+
+    // The jbroot database first: it is where RootHide's packages live.
     try {
       final root = Directory('/var/containers/Bundle/Application');
       await for (final entry in root.list(followLinks: false)) {
         final name = entry.path.split('/').last;
         if (!name.startsWith('.jbroot-')) continue;
         for (final sub in const ['Library/dpkg/status', 'var/lib/dpkg/status', 'private/var/lib/dpkg/status']) {
-          final candidate = File('${entry.path}/$sub');
-          try {
-            if (await candidate.exists()) {
-              _failedAt = null;
-              return candidate.path;
-            }
-          } catch (_) {
-            continue;
-          }
+          add('${entry.path}/$sub');
         }
       }
     } catch (_) {
-      // 目录不可读：交给调用方按「读不到」处理。
+      // Directory unreadable: fall through to the fixed paths.
     }
-    _failedAt = now;
-    return null;
+    for (final path in dpkgStatusPaths) {
+      // The plain system database is the least likely to hold a jbroot
+      // package; keep it as a fallback only.
+      add(path);
+    }
+
+    final existing = <String>[];
+    for (final path in paths) {
+      try {
+        if (await File(path).exists()) existing.add(path);
+      } catch (_) {
+        // Try the next path.
+      }
+    }
+    _paths = existing;
+    _scanned = true;
+    _failedAt = existing.isEmpty ? now : null;
   }
 }
 
 /// 探活的版本号；没在跑（或 token 不对）返回 null。
+///
+/// The helper writes its token into the app's own data container. Depending
+/// on how Dart reports the temporary directory (and after a container move),
+/// that container is either the temp dir's parent or `HOME`; try both before
+/// giving up. A 500 ms connect was too tight while the phone was busy.
 Future<String?> probeHelperVersion({String host = '127.0.0.1', int port = 47921}) async {
   String? token;
-  try {
-    final home = Directory.systemTemp.parent.path;
-    token = (await File('$home/Library/Application Support/dshgo-helper.token').readAsString()).trim();
-  } catch (_) {
-    token = null;
+  final homes = <String>{
+    Directory.systemTemp.parent.path,
+    ?Platform.environment['HOME'],
+  };
+  for (final home in homes) {
+    try {
+      final value = (await File('$home/Library/Application Support/dshgo-helper.token').readAsString()).trim();
+      if (value.isNotEmpty) {
+        token = value;
+        break;
+      }
+    } catch (_) {
+      // Try the next location.
+    }
   }
   Socket? socket;
   try {
-    socket = await Socket.connect(host, port, timeout: const Duration(milliseconds: 500));
+    socket = await Socket.connect(host, port, timeout: const Duration(milliseconds: 1500));
     final request = jsonEncode({'op': 'ping', 'token': token ?? ''});
     socket.write('$request\n');
     final line = await socket
@@ -568,6 +601,54 @@ class HostPackageCatalogNotifier extends AsyncNotifier<HostPackageCatalog> {
 final hostPackagesProvider = AsyncNotifierProvider<HostPackageCatalogNotifier, HostPackageCatalog>(
   HostPackageCatalogNotifier.new,
 );
+
+/// Last confirmed deb state, kept across plugin-page visits. A probe that
+/// fails once (helper restarting, App just resumed) must not turn a known
+/// installed package into 「待确认」/「获取」.
+final _lastHostPackageStates = <String, (HostPackageState, DateTime)>{};
+
+/// One dpkg read and one helper probe shared by both tabs. Before this, the
+/// market card and the installed card polled independently: one could say
+/// 「已安装」 while the other said 「获取」 in the same second.
+final hostPackageStatesProvider = StreamProvider.autoDispose<Map<String, HostPackageState>>((ref) async* {
+  final catalog = ref.watch(hostPackagesProvider).value;
+  if (catalog == null) {
+    yield const <String, HostPackageState>{};
+    return;
+  }
+  final dpkg = DpkgStatusReader();
+  while (ref.mounted) {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      await Future<void>.delayed(const Duration(seconds: 5));
+      continue;
+    }
+    final installed = await dpkg.read();
+    final next = <String, HostPackageState>{};
+    final now = DateTime.now();
+    for (final package in catalog.packages) {
+      if (package.kind != HostPackageKind.deb) continue;
+      final running = (installed == null || installed.containsKey(package.package))
+          ? await probeHelperVersion(host: package.host, port: package.port)
+          : null;
+      var state = resolveHostPackageState(package, installed: installed, runningVersion: running);
+      if (state.status == HostPackageStatus.unknown) {
+        final previous = _lastHostPackageStates[package.id];
+        if (previous != null &&
+            now.difference(previous.$2) < const Duration(minutes: 5) &&
+            (previous.$1.isInstalled || previous.$1.status == HostPackageStatus.orphaned)) {
+          state = previous.$1;
+        }
+      } else {
+        _lastHostPackageStates[package.id] = (state, now);
+      }
+      next[package.id] = state;
+    }
+    if (!ref.mounted) return;
+    yield next;
+    await Future<void>.delayed(const Duration(seconds: 5));
+  }
+});
 
 String? _string(Object? value) => value is String && value.isNotEmpty ? value : null;
 

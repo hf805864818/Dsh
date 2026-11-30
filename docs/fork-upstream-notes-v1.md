@@ -268,7 +268,11 @@ git push "https://x-access-token:<TOKEN>@gh-proxy.com/https://github.com/hf80586
 - 8 条新增红线（不要让上游覆盖这些兜底逻辑）；
 - 2 GB 附件与流式上传的边界。
 
-跟上游前先看这份文档，再按 §7 的验收清单走。
+插件页的安装/状态判定单独记在
+[`plugin-state-logic-v1.md`](plugin-state-logic-v1.md)：dpkg/helper 状态统一、
+只读判定、needsRestart、市场与已安装页的一致性。
+
+跟上游前先看这两份文档，再按 §7 的验收清单走。
 
 ### 变更记录
 

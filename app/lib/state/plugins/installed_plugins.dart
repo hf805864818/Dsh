@@ -419,8 +419,14 @@ class InstalledPluginsController extends AsyncNotifier<List<PluginBundle>?> {
     try {
       final result = await client.setBundleEnabled(bundle.name, enabled);
       if (!r.mounted || !identical(client, _client)) return result;
-      if (!result.succeeded) _patch(bundle.name, bundle.enabled);
-      unawaited(refresh().catchError((Object _) {}));
+      if (!result.succeeded) {
+        _patch(bundle.name, bundle.enabled);
+      } else if (!result.needsRestart) {
+        unawaited(refresh().catchError((Object _) {}));
+      }
+      // needsRestart: keep the optimistic switch. An immediate re-read would
+      // return the old value until the engine restarts and make the switch
+      // look like it snapped back. The HostReady event after restart refreshes.
       return result;
     } on Object {
       if (r.mounted && identical(client, _client)) _patch(bundle.name, bundle.enabled);
@@ -486,15 +492,24 @@ final pluginListViewProvider = Provider.autoDispose<ReadListView<CachedPlugins>>
   final raw = source.value;
   final activity = cache.refresh(ReadListKind.plugins, identity, raw);
   final current = raw != null && cache.current(raw, identity, host?.client);
-  final ready =
-      current && !source.isLoading && !source.hasError && activity?.pending != true && activity?.failed != true;
+  // A background refresh is not a reason to disable every switch: the list
+  // stays the same object and the Host still accepts writes. Only a failed
+  // read or a lost connection makes this read-only.
+  final ready = current && !source.hasError && activity?.failed != true;
   final status = source.hasError || activity?.failed == true
       ? ReadListStatus.failed
       : host == null
       ? ReadListStatus.offline
-      : ReadListStatus.updating;
+      : activity?.pending == true || source.isLoading
+      ? ReadListStatus.updating
+      : ReadListStatus.current;
   if (current) {
-    return ReadListView(authoritative: true, readOnly: !ready, status: ready ? ReadListStatus.current : status);
+    final moving = activity?.pending == true || source.isLoading;
+    return ReadListView(
+      authoritative: true,
+      readOnly: !ready,
+      status: ready ? (moving ? ReadListStatus.updating : ReadListStatus.current) : status,
+    );
   }
   return ReadListView(
     value: cache.get<CachedPlugins>(readListKey(identity, ReadListKind.plugins)),

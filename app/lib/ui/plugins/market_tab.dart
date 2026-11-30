@@ -433,19 +433,9 @@ class _HostPackagesSection extends ConsumerStatefulWidget {
 }
 
 class _HostPackagesSectionState extends ConsumerState<_HostPackagesSection> {
-  final Map<String, HostPackageState> _states = <String, HostPackageState>{};
-
-  void _remember(String id, HostPackageState state) {
-    if (!mounted) return;
-    final previous = _states[id];
-    if (previous != null &&
-        previous.status == state.status &&
-        previous.installedVersion == state.installedVersion &&
-        previous.runningVersion == state.runningVersion) {
-      return;
-    }
-    setState(() => _states[id] = state);
-  }
+  /// The last non-null bundle list, so a single failed refresh cannot flip
+  /// every dsh card from 已安装 to 安装.
+  List<PluginBundle>? _lastBundles;
 
   String? _installedDshVersion(List<PluginBundle>? bundles, HostPackage package) {
     for (final bundle in bundles ?? const <PluginBundle>[]) {
@@ -467,10 +457,18 @@ class _HostPackagesSectionState extends ConsumerState<_HostPackagesSection> {
     // 清单来自包内副本时说明五个源都没拉到：卡片照常显示，但要标出来，
     // 免得用户以为是 release 上的最新版本。
     final offline = catalog.value?.source == 'asset';
-    final bundles = ref.watch(installedPluginsProvider.select((s) => s.value));
+    // Prefer the live list, but keep the last confirmed one while a refresh
+    // is in flight: a transient null used to flip every dsh card to 安装.
+    final view = ref.watch(pluginListViewProvider);
+    final liveBundles = view.value != null
+        ? [for (final row in view.value!.rows) row.bundle]
+        : ref.watch(installedPluginsProvider.select((s) => s.value));
+    if (liveBundles != null) _lastBundles = liveBundles;
+    final bundles = liveBundles ?? _lastBundles;
+    final states = ref.watch(hostPackageStatesProvider).value ?? const <String, HostPackageState>{};
     final hasUpdate = packages.any((package) {
       if (package.kind == HostPackageKind.dsh) return _dshOutdated(bundles, package);
-      return _states[package.id]?.status == HostPackageStatus.outdated;
+      return states[package.id]?.status == HostPackageStatus.outdated;
     });
     final accent = Theme.of(context).colorScheme.primary;
     return Column(
@@ -508,20 +506,18 @@ class _HostPackagesSectionState extends ConsumerState<_HostPackagesSection> {
             package: package,
             offline: offline,
             dshInstalledVersion: _installedDshVersion(bundles, package),
-            onState: (state) => _remember(package.id, state),
           ),
       ],
     );
   }
 }
 
-class _HostPackageCard extends StatefulWidget {
+class _HostPackageCard extends ConsumerStatefulWidget {
   const _HostPackageCard({
     super.key,
     required this.package,
     this.offline = false,
     this.dshInstalledVersion,
-    this.onState,
   });
 
   final HostPackage package;
@@ -532,73 +528,21 @@ class _HostPackageCard extends StatefulWidget {
   /// 清单来自包内副本（远端五个源都没拉到）。
   final bool offline;
 
-  /// 状态变化时回调给分组，用来点亮标题右边的「有更新」。
-  final ValueChanged<HostPackageState>? onState;
-
   @override
-  State<_HostPackageCard> createState() => _HostPackageCardState();
+  ConsumerState<_HostPackageCard> createState() => _HostPackageCardState();
 }
 
-class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingObserver {
-  HostPackageState _state = const HostPackageState();
-  final DpkgStatusReader _dpkg = DpkgStatusReader();
+class _HostPackageCardState extends ConsumerState<_HostPackageCard> {
   bool _busy = false;
   bool _waiting = false;
-  Timer? _watcher;
 
   /// 正在试的下载源，形如 `ghfast.top（2/5）`；直连失败时用户能看到它在换源。
   String? _source;
 
-  /// 页面在后台时不探活：每 5 秒一次 dpkg 读 + TCP 连接，切走了还跑就是白耗电。
-  bool _paused = false;
-
-  @override
-  void initState() {
-    super.initState();
-    // dsh / link 条目没有 dpkg 包、也没有本地端口，不跑 deb 的状态机。
-    if (widget.package.kind != HostPackageKind.deb) return;
-    WidgetsBinding.instance.addObserver(this);
-    unawaited(_refresh());
-    // Sileo 可能在本页已经打开时装完，也可能在别处卸载；两种情况都要能反映到卡片上。
-    _watcher = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_tick()));
-  }
-
-  /// 只在页面前台可见时轮询：被 push 盖住（路由不再是 current）或 App 退到后台都跳过。
-  Future<void> _tick() async {
-    if (_paused || !mounted) return;
-    final route = ModalRoute.of(context);
-    if (route != null && !route.isCurrent) return;
-    await _refresh();
-  }
-
-  @override
-  void dispose() {
-    _watcher?.cancel();
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _paused = state != AppLifecycleState.resumed;
-    if (!_paused) unawaited(_refresh());
-  }
-
-  Future<void> _refresh() async {
-    final installed = await _dpkg.read();
-    final running = await probeHelperVersion(host: widget.package.host, port: widget.package.port);
-    if (!mounted) return;
-    final next = resolveHostPackageState(widget.package, installed: installed, runningVersion: running);
-    final changed = next.status != _state.status ||
-        next.installedVersion != _state.installedVersion ||
-        next.runningVersion != _state.runningVersion;
-    if (!changed) return;
-    setState(() {
-      _state = next;
-      if (next.isInstalled) _waiting = false;
-    });
-    widget.onState?.call(next);
-  }
+  /// Shared by the market and 已安装 pages: one probe cannot say
+  /// 「已安装」 on one page and 「获取」 on the other at the same time.
+  HostPackageState get _state =>
+      ref.read(hostPackageStatesProvider).value?[widget.package.id] ?? const HostPackageState();
 
   /// 直链优先，连不上 / 超时才换加速代理（顺序见 [githubProxyPrefixes]）。
   /// 不内置 deb：版本永远以 release 上的那一份为准。
@@ -676,12 +620,14 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
   }
 
   Future<void> _pollUntilInstalled() async {
-    // RootHide 转换 arm64→arm64e 可能 2-3 分钟；以 dpkg 版本为准，最多等 10 分钟。
-    for (var i = 0; i < 600; i += 1) {
-      await Future<void>.delayed(const Duration(seconds: 1));
+    // RootHide 转换 arm64→arm64e 可能 2-3 分钟；共享探针每 5 秒刷新一次。
+    for (var i = 0; i < 120; i += 1) {
+      await Future<void>.delayed(const Duration(seconds: 5));
       if (!mounted) return;
-      await _refresh();
-      if (_state.isInstalled) return;
+      if (_state.isInstalled) {
+        setState(() => _waiting = false);
+        return;
+      }
     }
     if (mounted) setState(() => _waiting = false);
   }
@@ -838,16 +784,22 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
     final package = widget.package;
     if (package.kind == HostPackageKind.dsh) return _dshCard(context);
     if (package.kind == HostPackageKind.link) return _linkCard(context);
-    final installed = _state.status == HostPackageStatus.installed;
-    final outdated = _state.status == HostPackageStatus.outdated;
-    final orphaned = _state.status == HostPackageStatus.orphaned;
+    final state = ref.watch(hostPackageStatesProvider).value?[package.id] ?? const HostPackageState();
+    if (state.isInstalled) _waiting = false;
+    final installed = state.status == HostPackageStatus.installed;
+    final outdated = state.status == HostPackageStatus.outdated;
+    final orphaned = state.status == HostPackageStatus.orphaned;
+    final unknown = state.status == HostPackageStatus.unknown;
     final label = installed
         ? '已安装'
+        : unknown
+        ? '待确认'
         : (_busy ? '下载中' : (_waiting ? '安装中' : (outdated ? '更新' : '获取')));
-    final subtitle = switch (_state.status) {
-      HostPackageStatus.installed => '${package.subtitle} · 版本 ${_state.installedVersion}',
-      HostPackageStatus.outdated => '${package.subtitle} · 已装 ${_state.installedVersion}，最新 ${package.version}',
+    final subtitle = switch (state.status) {
+      HostPackageStatus.installed => '${package.subtitle} · 版本 ${state.installedVersion}',
+      HostPackageStatus.outdated => '${package.subtitle} · 已装 ${state.installedVersion}，最新 ${package.version}',
       HostPackageStatus.orphaned => '${package.subtitle} · 包已卸载，进程残留，建议重启手机',
+      HostPackageStatus.unknown => '状态待确认，点卡片查看说明',
       _ => _busy && _source != null ? '正在从 $_source 下载' : package.subtitle,
     };
     return Padding(
@@ -883,7 +835,7 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
             label: label,
             busy: _busy,
             installed: installed,
-            onPressed: (installed || _busy || _waiting) ? null : _get,
+            onPressed: (installed || unknown || _busy || _waiting) ? null : _get,
           ),
           onTap: _guide,
         ),
