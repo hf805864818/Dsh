@@ -13,14 +13,45 @@
       "host": "127.0.0.1",
       "port": 47921,
       "badges": [
-        { "label": "越狱", "tone": "danger" },
-        { "label": "高风险", "tone": "warning" }
+        {
+          "label": "越狱",
+          "tone": "danger"
+        },
+        {
+          "label": "高风险",
+          "tone": "warning"
+        }
       ],
       "guide": [
         "点「获取」：先直连 GitHub；直连失败或超时，才依次走 ghfast.top、gh-proxy.com、gh-proxy.org、ghproxy.net。",
         "下载完成后在分享面板选 Sileo 或 Filza 安装。",
         "RootHide 转换 arm64→arm64e 可能要 2-3 分钟，卡片显示「安装中」。",
         "装好后卡片自动变成「已安装」并显示实际版本；release 上有新版本时显示「更新」。"
+      ]
+    },
+    {
+      "id": "dsh-redteam-mode",
+      "type": "dsh",
+      "package": "dsh-redteam-mode",
+      "label": "RedTeam 模式",
+      "title": "红",
+      "subtitle": "DSH 插件 · 红队作战指挥台 · 资产与战果落本地库",
+      "version": "0.15.1",
+      "url": "https://github.com/Jueze-2019/dsh-redteam-mode",
+      "badges": [
+        {
+          "label": "DSH 插件",
+          "tone": "official"
+        },
+        {
+          "label": "双用途",
+          "tone": "warning"
+        }
+      ],
+      "guide": [
+        "点「安装」，装到当前主机（走 npm，不经过 Sileo）。",
+        "装好后在对话里用 /redteam 启用。",
+        "仓库里是 0.16.1，但 npm 上最新是 0.15.1；清单跟随 npm。"
       ]
     }
   ]

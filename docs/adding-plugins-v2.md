@@ -1,10 +1,11 @@
-# 后期新增插件的方式（v1）
+# 后期新增插件的方式（v2）
 
 > 配合 `fork-upstream-notes-v1.md` 使用：那份管「跟上游升级别丢二开」，这份管「往这个 fork 里加新插件」。
-> 内容多了或流程变了，新建 `adding-plugins-v2.md`，v1 顶部标注「已由 v2 取代」。
+> v2 取代 v1（v1 见 git 历史）。下次大改新建 `adding-plugins-v3.md`。
 
-- 文档版本：v1
-- 创建：2026-11-30
+- 文档版本：v2
+- 创建：2026-11-30（v2：新增 `type` 字段与「只有官网/仓库」的处理）
+- 适用：`hf805864818/Dsh`
 - 适用：`hf805864818/Dsh`
 
 ---
@@ -13,9 +14,41 @@
 
 | 形态 | 跑在哪 | 能做什么 | 安装方式 | 适合 |
 |---|---|---|---|---|
-| **A. DSH 插件（npm bundle）** | 主机引擎（Node） | 工具、命令、设置项、`ui.json` 界面、网页岛 | 插件市场一键装 | 纯软件能力，不需要 root |
-| **B. 系统组件（.deb）** | 系统（root daemon / 驱动 / 二进制） | 读写容器外、驱动、后台服务、越狱能力 | 市场卡片 → 下载 deb → Sileo 安装 | 需要 root、需要常驻 |
+| **A. DSH 插件（npm bundle）** | 主机引擎（Node） | 工具、命令、设置项、`ui.json` 界面、网页岛 | 清单里 `type: "dsh"` → 安装（installBundle） | 纯软件能力，不需要 root |
+| **B. 系统组件（.deb）** | 系统（root daemon / 驱动 / 二进制） | 读写容器外、驱动、后台服务、越狱能力 | 清单里 `type: "deb"`（默认）→ 下载 → Sileo | 需要 root、需要常驻 |
 | **C. 内置能力（编译进 App）** | App 进程 / 引擎 | 新的 `host_*` 工具、Swift 通道、原生页面 | 随 IPA 发版 | 只给自己用、不打算让用户单独装 |
+| **D. 只有官网 / 仓库** | — | 没有可安装产物，只是介绍页 | 清单里 `type: "link"` → 打开浏览器 | 还没发 npm，也没 deb |
+
+### 清单条目的 `type`
+
+```json
+{ "type": "deb" }   // 默认；下载 .deb 交给 Sileo
+{ "type": "dsh" }   // 下载 npm 包并装进主机引擎（installBundle）
+{ "type": "link" }  // 打开 url（官网 / 仓库 / 文档），App 不负责安装
+```
+
+`type: "dsh"` 的字段：
+
+| 字段 | 含义 |
+|---|---|
+| `package` | **npm 包名**（不是 dpkg 名），例如 `dsh-redteam-mode` |
+| `version` | 要装的精确版本；应与 npm `latest` 一致 |
+| `url` | 项目主页/仓库，点卡片打开；不参与安装 |
+| `guide` | 安装后怎么启用 |
+
+状态判定：读 `installedPluginsProvider`，装了显示版本，版本低显示「更新」，不读 dpkg、不探端口。
+
+> 实例：`dsh-redteam-mode`（npm `0.15.1`，仓库 `Jueze-2019/dsh-redteam-mode`）已经按这个格式进了清单。
+
+### 只有官网、没有 npm / deb 怎么办
+
+```text
+type: "link"，url 填官网
+卡片显示「打开」，点开浏览器
+装不了，也不能显示版本/更新
+```
+
+要变成可安装，只有两条路：作者发 npm 包（转 `type: "dsh"`），或发 deb（转 `type: "deb"`）。
 
 判断顺序：
 
@@ -253,3 +286,4 @@ token 文件    Library/Application Support/<id>.token
 | 日期 | 文档版本 | 内容 |
 |---|---|---|
 | 2026-11-30 | v1 | 建立；三种形态、deb 清单字段、发布限制与验收 |
+| 2026-11-30 | v2 | 新增 `type`（deb / dsh / link）、npm 插件字段与状态、只有官网时的处理；实例 dsh-redteam-mode |

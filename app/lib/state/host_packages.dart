@@ -7,6 +7,13 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+/// 清单条目是哪一种东西。
+///
+/// - [deb]：系统组件，下载 .deb 交给 Sileo；
+/// - [dsh]：DSH 插件（npm 包），交给主机的 installBundle；
+/// - [link]：只有官网/仓库，点开浏览器，不负责安装。
+enum HostPackageKind { deb, dsh, link }
+
 /// 一个「装到系统里」的 .deb 包（root helper，以及以后的其它越狱插件）。
 ///
 /// 市场卡片不再写死 helper：包清单放在远端 JSON 里，App 内置一份兜底，
@@ -20,6 +27,7 @@ class HostPackage {
     required this.subtitle,
     required this.version,
     required this.url,
+    this.kind = HostPackageKind.deb,
     this.mirrors = const <String>[],
     this.proxies = githubProxyPrefixes,
     this.badges = const <HostBadge>[],
@@ -46,8 +54,11 @@ class HostPackage {
   /// 远端最新版本。
   final String version;
 
-  /// 直连下载地址。
+  /// 直连下载地址；[HostPackageKind.dsh] 时是 npm 包名，[HostPackageKind.link] 时是要打开的网页。
   final String url;
+
+  /// 见 [HostPackageKind]。
+  final HostPackageKind kind;
 
   /// 清单里额外指定的完整镜像地址（非 GitHub 源也适用）。
   final List<String> mirrors;
@@ -72,6 +83,11 @@ class HostPackage {
     subtitle: _string(json['subtitle']) ?? '',
     version: _string(json['version']) ?? '0.0.0',
     url: _string(json['url']) ?? '',
+    kind: switch (_string(json['type'])) {
+      'dsh' => HostPackageKind.dsh,
+      'link' => HostPackageKind.link,
+      _ => HostPackageKind.deb,
+    },
     mirrors: _stringList(json['mirrors']),
     proxies: _stringList(json['proxies']).isEmpty ? githubProxyPrefixes : _stringList(json['proxies']),
     badges: [

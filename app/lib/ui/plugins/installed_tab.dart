@@ -386,6 +386,8 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
     final installed = await _dpkg.read();
     final next = <String, HostPackageState>{};
     for (final package in catalog.packages) {
+      // dsh / link 没有 dpkg 包，也没有自己的端口；已安装页只列系统组件。
+      if (package.kind != HostPackageKind.deb) continue;
       // dpkg 读不到时（沙箱、路径不对）也要探活：装好的 helper 不能显示成没装。
       final running = (installed == null || installed.containsKey(package.package))
           ? await probeHelperVersion(host: package.host, port: package.port)
@@ -405,6 +407,7 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
     final catalog = ref.watch(hostPackagesProvider).value;
     final rows = <(HostPackage, HostPackageState)>[];
     for (final package in catalog?.packages ?? const <HostPackage>[]) {
+      if (package.kind != HostPackageKind.deb) continue;
       final state = _states[package.id];
       if (state == null) continue;
       if (state.isInstalled || state.status == HostPackageStatus.orphaned || state.status == HostPackageStatus.unknown) {
@@ -446,7 +449,10 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
     final snapshot = ref.watch(hostPackagesProvider);
     final catalog = snapshot.value;
     final offline = catalog?.source == 'asset';
-    final packages = catalog?.packages ?? const <HostPackage>[];
+    final packages = [
+      for (final package in catalog?.packages ?? const <HostPackage>[])
+        if (package.kind == HostPackageKind.deb) package,
+    ];
     final listed = _listed;
 
     // 系统组件这一组永远出现：装没装、判不判得出来，用户都要看得见。

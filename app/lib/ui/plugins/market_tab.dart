@@ -18,6 +18,7 @@ import '../features/feature_kit.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'market_widgets.dart';
+import 'plugin_actions.dart';
 import 'plugin_detail_sheet.dart';
 import 'plugin_widgets.dart';
 import 'plugins_screen.dart';
@@ -444,6 +445,18 @@ class _HostPackagesSectionState extends ConsumerState<_HostPackagesSection> {
     setState(() => _states[id] = state);
   }
 
+  String? _installedDshVersion(List<PluginBundle>? bundles, HostPackage package) {
+    for (final bundle in bundles ?? const <PluginBundle>[]) {
+      if (bundle.name == package.package && bundle.installed) return bundle.version;
+    }
+    return null;
+  }
+
+  bool _dshOutdated(List<PluginBundle>? bundles, HostPackage package) {
+    final installed = _installedDshVersion(bundles, package);
+    return installed != null && compareVersions(package.version, installed) > 0;
+  }
+
   @override
   Widget build(BuildContext context) {
     final catalog = ref.watch(hostPackagesProvider);
@@ -452,7 +465,11 @@ class _HostPackagesSectionState extends ConsumerState<_HostPackagesSection> {
     // 清单来自包内副本时说明五个源都没拉到：卡片照常显示，但要标出来，
     // 免得用户以为是 release 上的最新版本。
     final offline = catalog.value?.source == 'asset';
-    final hasUpdate = packages.any((package) => _states[package.id]?.status == HostPackageStatus.outdated);
+    final bundles = ref.watch(installedPluginsProvider.select((s) => s.value));
+    final hasUpdate = packages.any((package) {
+      if (package.kind == HostPackageKind.dsh) return _dshOutdated(bundles, package);
+      return _states[package.id]?.status == HostPackageStatus.outdated;
+    });
     final accent = Theme.of(context).colorScheme.primary;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -488,6 +505,7 @@ class _HostPackagesSectionState extends ConsumerState<_HostPackagesSection> {
             key: ValueKey(package.id),
             package: package,
             offline: offline,
+            dshInstalledVersion: _installedDshVersion(bundles, package),
             onState: (state) => _remember(package.id, state),
           ),
       ],
@@ -496,9 +514,18 @@ class _HostPackagesSectionState extends ConsumerState<_HostPackagesSection> {
 }
 
 class _HostPackageCard extends StatefulWidget {
-  const _HostPackageCard({super.key, required this.package, this.offline = false, this.onState});
+  const _HostPackageCard({
+    super.key,
+    required this.package,
+    this.offline = false,
+    this.dshInstalledVersion,
+    this.onState,
+  });
 
   final HostPackage package;
+
+  /// `type: dsh` 时已装的 npm 版本；由分组统一读取，卡片只负责显示。
+  final String? dshInstalledVersion;
 
   /// 清单来自包内副本（远端五个源都没拉到）。
   final bool offline;
@@ -526,6 +553,8 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
   @override
   void initState() {
     super.initState();
+    // dsh / link 条目没有 dpkg 包、也没有本地端口，不跑 deb 的状态机。
+    if (widget.package.kind != HostPackageKind.deb) return;
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
     // Sileo 可能在本页已经打开时装完，也可能在别处卸载；两种情况都要能反映到卡片上。
@@ -677,7 +706,14 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
             children: [
               Text(package.label, style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 6),
-              Text(_statusLine, style: Theme.of(context).textTheme.bodySmall),
+              Text(
+                package.kind == HostPackageKind.deb
+                    ? _statusLine
+                    : package.kind == HostPackageKind.dsh
+                    ? 'DSH 插件 · 由主机安装'
+                    : '外部链接 · 不负责安装',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
               const SizedBox(height: 12),
               for (var i = 0; i < package.guide.length; i += 1)
                 Padding(
@@ -696,9 +732,110 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
     );
   }
 
+  Future<void> _installDsh(String? installedVersion) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await runPluginInstall(
+        context,
+        PluginInstallRequest(
+          name: widget.package.package,
+          spec: '${widget.package.package}@${widget.package.version}',
+          title: widget.package.label,
+          replaceInstalled: installedVersion != null,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// `type: "dsh"`：npm 插件，交给主机的 installBundle，不经过 Sileo。
+  Widget _dshCard(BuildContext context) {
+    final package = widget.package;
+    final installed = widget.dshInstalledVersion;
+    final update = installed != null && compareVersions(package.version, installed) > 0;
+    final label = installed == null ? '安装' : (update ? '更新' : '已安装');
+    final subtitle = installed == null
+        ? package.subtitle
+        : update
+        ? '${package.subtitle} · 已装 $installed，最新 ${package.version}'
+        : '${package.subtitle} · 版本 $installed';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Material(
+        color: DshSurfaces.of(context).card.fill,
+        clipBehavior: Clip.antiAlias,
+        shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusLg),
+        child: ListPageRow(
+          leading: PluginAvatar(name: package.id, title: package.title, size: 40),
+          leadingWidth: 40,
+          title: package.label,
+          titleStyle: pluginRowTitle(context),
+          badge: Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              for (final badge in package.badges) PluginBadge(badge.label, tone: _badgeTone(badge.tone)),
+              if (installed != null && !update) const PluginBadge('已安装', tone: PluginBadgeTone.official),
+              if (update) const PluginBadge('可更新', tone: PluginBadgeTone.warning),
+            ],
+          ),
+          subtitle: subtitle,
+          subtitleMaxLines: 2,
+          trailing: _HelperButton(
+            label: label,
+            busy: _busy,
+            installed: installed != null && !update,
+            onPressed: installed != null && !update ? null : () => unawaited(_installDsh(installed)),
+          ),
+          onTap: _guide,
+        ),
+      ),
+    );
+  }
+
+  /// `type: "link"`：只有官网或仓库，点开浏览器。
+  Widget _linkCard(BuildContext context) {
+    final package = widget.package;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Material(
+        color: DshSurfaces.of(context).card.fill,
+        clipBehavior: Clip.antiAlias,
+        shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusLg),
+        child: ListPageRow(
+          leading: PluginAvatar(name: package.id, title: package.title, size: 40),
+          leadingWidth: 40,
+          title: package.label,
+          titleStyle: pluginRowTitle(context),
+          badge: Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              for (final badge in package.badges) PluginBadge(badge.label, tone: _badgeTone(badge.tone)),
+              const PluginBadge('外部链接', tone: PluginBadgeTone.neutral),
+            ],
+          ),
+          subtitle: package.subtitle,
+          subtitleMaxLines: 2,
+          trailing: _HelperButton(
+            label: '打开',
+            busy: false,
+            installed: false,
+            onPressed: () => unawaited(launchUrl(Uri.parse(package.url), mode: LaunchMode.externalApplication)),
+          ),
+          onTap: () => unawaited(launchUrl(Uri.parse(package.url), mode: LaunchMode.externalApplication)),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final package = widget.package;
+    if (package.kind == HostPackageKind.dsh) return _dshCard(context);
+    if (package.kind == HostPackageKind.link) return _linkCard(context);
     final installed = _state.status == HostPackageStatus.installed;
     final outdated = _state.status == HostPackageStatus.outdated;
     final orphaned = _state.status == HostPackageStatus.orphaned;
