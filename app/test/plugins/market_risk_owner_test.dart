@@ -27,6 +27,9 @@ void main() {
       }
       final ah = fakeHost(ac);
       usePhoneView(tester);
+      // The 破小鸭 group above the market sections makes the page taller; give
+      // these tests room so the target card is built and hit-testable.
+      tester.view.physicalSize = const Size(780, 2600);
       await tester.pumpWidget(
         testApp(
           const PluginsScreen(initialTab: PluginsTab.market),

@@ -90,6 +90,9 @@ void main() {
 
   testWidgets('the market tab says so and offers 重试', (tester) async {
     usePhoneView(tester);
+    // The 破小鸭 group above the market sections makes the page taller; give
+    // this test room so the 重试 button is hit-testable.
+    tester.view.physicalSize = const Size(780, 2600);
     final carrier = FakePluginCarrier();
     carrier.handlers['pluginManager/listBundles'] = (_) => sampleBundles;
     final client = DshClient.withCarrier(carrier);
