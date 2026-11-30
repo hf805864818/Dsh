@@ -219,9 +219,9 @@ class DeviceAttachmentPicker implements AttachmentPicker {
 // Both backends use the same bounded Dart reader. Android's FilePicker source
 // and its metadata/stream behavior remain unchanged.
 class _AttachmentFileInput {
-  _AttachmentFileInput(this.name, this.lengthSync, this.readAsByteStream, {this.path});
+  _AttachmentFileInput(this.name, this.lengthSync, this.readAsByteStream, this.path);
   _AttachmentFileInput.platform(PlatformFile file)
-      : this(file.name, file.lengthSync, file.readAsByteStream, path: file.path);
+      : this(file.name, file.lengthSync, file.readAsByteStream, file.path);
   final String name;
   final int? Function() lengthSync;
   final Stream<Uint8List> Function() readAsByteStream;
@@ -387,7 +387,7 @@ class OhosAttachmentPicker extends DeviceAttachmentPicker {
             continue;
           }
           final selected = await _readAttachmentFiles(
-            [_AttachmentFileInput(entry.name, () => entry.size, entry.readAsByteStream)],
+            [_AttachmentFileInput(entry.name, () => entry.size, entry.readAsByteStream, null)],
             limit: 1,
             heldBytes: used,
           );
@@ -417,7 +417,7 @@ class OhosAttachmentPicker extends DeviceAttachmentPicker {
         throw PlatformException(code: 'ohos_attachment_io', message: appL10n.chatOpenAttachmentFailed);
       }
       return _readAttachmentText(
-        _AttachmentFileInput(entry.name, () => entry.size, entry.readAsByteStream),
+        _AttachmentFileInput(entry.name, () => entry.size, entry.readAsByteStream, null),
         maxBytes: maxBytes,
       );
     },
