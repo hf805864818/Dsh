@@ -2022,6 +2022,20 @@ class L10nEn extends L10n {
       'Could not update background protection. Check the current status and try again.';
 
   @override
+  String get remoteBackgroundProtectionTitle => 'Remote connection protection';
+
+  @override
+  String get remoteBackgroundAudioHint =>
+      'Plays silent audio in the background and may use more battery. The system may still suspend the connection.';
+
+  @override
+  String get remoteBackgroundLocationHint =>
+      'Uses only approximate location and requires background access. Coordinates aren’t saved or sent. This may use more battery.';
+
+  @override
+  String get remoteBackgroundLocationPermission => 'Allow background location access, then turn this option on.';
+
+  @override
   String get botsFolderGone => 'This folder is gone';
 
   @override
@@ -3949,6 +3963,17 @@ class L10nEn extends L10n {
   String get chatBackgroundTaskMessage => 'Background task message';
 
   @override
+  String chatHeaderJobs(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count background jobs',
+      one: '1 background job',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String get chatDeclineQuestion => 'Skip';
 
   @override
@@ -5504,6 +5529,36 @@ class L10nEn extends L10n {
 
   @override
   String get companionLogOlder => 'Load earlier messages';
+
+  @override
+  String companionLogSteps(int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count steps', one: '1 step');
+    return '$_temp0';
+  }
+
+  @override
+  String get companionLogFilterAll => 'All';
+
+  @override
+  String get companionLogFilterMedia => 'Images & files';
+
+  @override
+  String get companionLogFilterScreen => 'About your screen';
+
+  @override
+  String get companionLogSearch => 'Search messages';
+
+  @override
+  String get companionLogNoMatch => 'Nothing matches.';
+
+  @override
+  String get companionLogScreenTag => 'On screen';
+
+  @override
+  String get companionLogExpand => 'Expand the log';
+
+  @override
+  String get companionLogCollapse => 'Back to the room';
 
   @override
   String get companionMenuHistory => 'View chat history';
@@ -11131,6 +11186,9 @@ class L10nEn extends L10n {
   String get hubSessionNotStarted => 'Not started';
 
   @override
+  String get hubSessionTokenSpeed => 'tokens/sec';
+
+  @override
   String get hubSessionTurnUsage => 'Usage by turn';
 
   @override
@@ -11156,6 +11214,12 @@ class L10nEn extends L10n {
 
   @override
   String get hubTabSubagents => 'Subagents';
+
+  @override
+  String get hubTabJobs => 'Jobs';
+
+  @override
+  String get hubSessionJobs => 'Jobs';
 
   @override
   String get hubPlugins => 'Plugins';
@@ -12552,6 +12616,19 @@ class L10nEn extends L10n {
 
   @override
   String get localEnvTavernDetail => 'Bring DeepSeek chats over here too · nothing to install';
+
+  @override
+  String get marketDisclaimerTitle => 'Plugin marketplace risks and disclaimer';
+
+  @override
+  String get marketDisclaimerBody =>
+      'Third-party plugins are submitted and maintained by their developers. Being listed or passing automated checks is not an official DSH Go endorsement or a guarantee of security, privacy, or compatibility. External links, promotions, and paid services within plugins are not official DSH Go services.\n\nPlugins may connect to the internet, load remote content, or read, change, and transmit data within the permissions they run with. Before installing or updating, check the developer, source, permissions, and privacy information. Do not share passwords, API keys, or other sensitive information with untrusted plugins, or sign in or pay through unfamiliar links.\n\nThird-party developers are responsible for their plugins and services as required by law. This disclaimer does not limit your legal rights or exclude any liability DSH Go has under applicable law. If something looks wrong, disable the plugin and report its name, version, and what happened through the project’s feedback channels. Do not include keys or unredacted logs.';
+
+  @override
+  String get marketDisclaimerLeave => 'Not now';
+
+  @override
+  String get marketDisclaimerAccept => 'I’ve read this. Continue';
 
   @override
   String get marketSectionOfficial => 'Official';
@@ -17956,6 +18033,171 @@ class L10nEn extends L10n {
   }
 
   @override
+  String get pullRequestRowTitle => 'PR';
+
+  @override
+  String get pullRequestDraft => 'Draft';
+
+  @override
+  String get pullRequestMerged => 'Merged';
+
+  @override
+  String get pullRequestClosed => 'Closed';
+
+  @override
+  String pullRequestChecksShort(int passed, int total) {
+    return 'CI $passed/$total';
+  }
+
+  @override
+  String get pullRequestConflicts => 'Conflicts';
+
+  @override
+  String get pullRequestChangesRequested => 'Changes requested';
+
+  @override
+  String get pullRequestApproved => 'Approved';
+
+  @override
+  String get pullRequestReviewRequired => 'Review required';
+
+  @override
+  String get pullRequestSignInValue => 'Sign in to see';
+
+  @override
+  String get pullRequestNoAccessValue => 'No access';
+
+  @override
+  String get pullRequestRateLimitedValue => 'GitHub rate limit';
+
+  @override
+  String get pullRequestCiFailing => 'Some checks failed';
+
+  @override
+  String get pullRequestCiRunning => 'Checks running';
+
+  @override
+  String get pullRequestCiPassing => 'All checks passed';
+
+  @override
+  String get pullRequestCiCancelled => 'A check was cancelled';
+
+  @override
+  String get pullRequestChecks => 'Checks';
+
+  @override
+  String pullRequestChecksFailed(int count) {
+    return '$count failed';
+  }
+
+  @override
+  String pullRequestChecksRunning(int count) {
+    return '$count running';
+  }
+
+  @override
+  String pullRequestChecksPassed(int count) {
+    return '$count passed';
+  }
+
+  @override
+  String pullRequestChecksCancelled(int count) {
+    return '$count cancelled';
+  }
+
+  @override
+  String pullRequestChecksSkipped(int count) {
+    return '$count skipped';
+  }
+
+  @override
+  String get pullRequestChecksNone => 'No checks on this commit';
+
+  @override
+  String get pullRequestChecksTruncated => 'Only the first 100 are listed';
+
+  @override
+  String get pullRequestReview => 'Review';
+
+  @override
+  String get pullRequestReviewNone => 'No reviews yet';
+
+  @override
+  String get pullRequestReviewWaiting => 'Waiting for review';
+
+  @override
+  String get pullRequestMerge => 'Merge';
+
+  @override
+  String get pullRequestMergeReady => 'Ready to merge';
+
+  @override
+  String get pullRequestMergeConflicts => 'Has conflicts to resolve';
+
+  @override
+  String get pullRequestMergeBlocked => 'Blocked by branch protection';
+
+  @override
+  String pullRequestMergeBehind(String base) {
+    return 'Behind $base';
+  }
+
+  @override
+  String get pullRequestMergeUnknown => 'GitHub is still checking';
+
+  @override
+  String get pullRequestOpenOnGitHub => 'Open on GitHub';
+
+  @override
+  String get pullRequestOpenFailed => 'Couldn\'t open the browser';
+
+  @override
+  String get pullRequestRefresh => 'Refresh';
+
+  @override
+  String get pullRequestStale => 'Can\'t reach GitHub right now. This is what it said last.';
+
+  @override
+  String pullRequestRateLimited(String time) {
+    return 'Without a sign-in, GitHub allows 60 requests an hour per network; more at $time. Signed in, it’s 5000 an hour.';
+  }
+
+  @override
+  String pullRequestSignInNeeded(String repo) {
+    return '$repo may be private. Sign in to GitHub to see its pull request and checks.';
+  }
+
+  @override
+  String pullRequestNoAccess(String login, String repo) {
+    return 'The GitHub account @$login can\'t see $repo. An organization may need to approve this app on GitHub first, or use an account with access.';
+  }
+
+  @override
+  String get pullRequestSignIn => 'Sign in to GitHub';
+
+  @override
+  String get pullRequestSwitchAccount => 'Use another account';
+
+  @override
+  String pullRequestSignedIn(String login) {
+    return 'Checked as @$login on GitHub';
+  }
+
+  @override
+  String get pullRequestAnonymous =>
+      'Not signed in to GitHub: public repositories only, and GitHub allows 60 requests an hour per network';
+
+  @override
+  String get pullRequestSignOut => 'Sign out';
+
+  @override
+  String get pullRequestSignInTitle => 'Sign in to GitHub for PRs';
+
+  @override
+  String get pullRequestSignInLead =>
+      'Signed in, private repositories\' pull requests and CI show too. GitHub\'s repo scope also allows writing; the app only uses it to read pull requests, checks and reviews. The token stays on this device and only goes to api.github.com. Revoke it any time in GitHub\'s Settings › Applications.';
+
+  @override
   String get readListUpdating => 'Updating · previous results';
 
   @override
@@ -20820,6 +21062,38 @@ class L10nEn extends L10n {
   String get shellGetStarted => 'Start';
 
   @override
+  String get shellUsagePrivacyNotice => 'Use and privacy notice';
+
+  @override
+  String get shellUsageTermsTitle => 'Open-source license and use';
+
+  @override
+  String get shellUsageTermsBody =>
+      'DSH Go is an unofficial app built on DeepSeek Harness. Its source code is released under AGPL-3.0. The models, remote hosts, and plugins you choose are subject to their own terms.';
+
+  @override
+  String get shellUsageDisclaimerTitle => 'Risks and disclaimer';
+
+  @override
+  String get shellUsageDisclaimerBody =>
+      'AI answers and actions can be wrong. Review important actions before running commands, editing files, or controlling your phone, and grant only the permissions you need. The software is provided as is to the extent permitted by law, without limiting your statutory rights.';
+
+  @override
+  String get shellUsagePrivacyTitle => 'Privacy notice';
+
+  @override
+  String get shellUsagePrivacyBody =>
+      'Running the engine on this phone does not mean the model runs offline. Cloud models, remote hosts, and third-party plugins can process data through the services you choose. If you enable features such as screen reading, related content may also be sent to the model you use.';
+
+  @override
+  String get shellUsagePrivacyStats =>
+      'DSH Go’s anonymous usage stats are on by default and contain no chats, files, or account information. You can adjust the switch in Settings › Privacy & Sharing.';
+
+  @override
+  String get shellUsagePrivacyAndroid =>
+      'Android still reports basic daily activity when anonymous usage stats are turned off. Text recognition and QR pairing use Google ML Kit, whose SDK can send its own usage metrics to Google independently of DSH Go’s stats switch.';
+
+  @override
   String get shellSearchChats => 'Search chats';
 
   @override
@@ -21654,6 +21928,23 @@ class L10nEn extends L10n {
 
   @override
   String get shellPanelNoPlugins => 'No plugin panels for this chat yet';
+
+  @override
+  String shellPanelTokensUsed(String tokens) {
+    return '$tokens tokens used';
+  }
+
+  @override
+  String shellPanelMore(int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count more', one: '1 more');
+    return '$_temp0';
+  }
+
+  @override
+  String shellPanelTodosLeft(int count) {
+    String _temp0 = intl.Intl.pluralLogic(count, locale: localeName, other: '$count more to-dos', one: '1 more to-do');
+    return '$_temp0';
+  }
 
   @override
   String get shellQuickPanel => 'Shortcuts';
@@ -27949,7 +28240,7 @@ class L10nEn extends L10n {
 
   @override
   String get usageStatsAndroidFooter =>
-      'This switch controls dsh-go’s own statistics: feature counts (tavern messages, companion room visits and voice calls included), the token counts model replies report, versions, phone maker and model, and system version. It includes no chats, character cards, files or accounts, and does not control Google ML Kit SDK statistics. Android also summarizes foreground days, the first day of collection, startup and remote connection results and timing bands, model usage, plugin actions, setup, and abnormal exits confirmed by the operating system. Turning it off clears unsent data.';
+      'Anonymous stats report how some features are used (no chats, files, or account info). When turned off, Android only collects daily activity data.';
 
   @override
   String viewArtifactSaved(String value) {
@@ -30011,7 +30302,7 @@ class L10nEn extends L10n {
   String get workshopTitle => 'Workshop';
 
   @override
-  String get workshopSubtitle => 'Pets and companions made by others. Install the ones you like';
+  String get workshopSubtitle => 'Themes, pets and companions made by others. Install the ones you like';
 
   @override
   String get workshopEntrySubtitle => 'Find pets and companions made by others';
@@ -30728,17 +31019,17 @@ class L10nEn extends L10n {
   String get workshopPublishCompanionCurrent => 'Your current companion';
 
   @override
-  String get workshopPublishSourcesEmptyTitle => 'Nothing to submit yet';
+  String get workshopPublishSourcesEmptyTitle => 'Nothing on this phone to submit';
 
   @override
   String get workshopPublishSourcesEmptyMessage =>
-      'Pixel pets you imported and your current companion can be submitted, or pick a file directly.';
+      'Submit a local theme, pixel pet, or companion, or pick a ZIP directly.';
 
   @override
   String get workshopPublishFromFile => 'Choose a file';
 
   @override
-  String get workshopPublishFromFileHint => 'A pet or companion zip; no need to import it first';
+  String get workshopPublishFromFileHint => 'A theme, pet, or companion ZIP; no need to import it first';
 
   @override
   String get workshopPublishTitleEnHelper => 'Optional; the Chinese name is used if empty';
@@ -30751,6 +31042,9 @@ class L10nEn extends L10n {
 
   @override
   String get workshopPublishSourcesIssue => 'Couldn\'t read what can be submitted from this phone.';
+
+  @override
+  String get workshopPublishThemesIssue => 'Couldn\'t read the theme packs on this phone.';
 
   @override
   String get workshopPublishPetsIssue => 'Couldn\'t read the pixel pets on this phone.';
