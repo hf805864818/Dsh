@@ -461,9 +461,11 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
     if (catalog == null) {
       children.add(
         ListPageRow(
-          leading: Padding(
-            padding: const EdgeInsets.all(12),
-            child: SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+          // No spinner: an indeterminate indicator never settles, and the
+          // golden tests' pumpAndSettle would time out on it.
+          leading: const SizedBox.square(
+            dimension: 40,
+            child: Icon(AppIcons.refresh, size: 20),
           ),
           leadingWidth: 40,
           title: '正在检查',
