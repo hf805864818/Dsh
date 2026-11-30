@@ -18,7 +18,7 @@
           "tone": "danger"
         },
         {
-          "label": "高风险",
+          "label": "root 权限",
           "tone": "warning"
         }
       ],
