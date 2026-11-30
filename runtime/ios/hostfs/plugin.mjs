@@ -77,12 +77,18 @@ function appContainerHome(config) {
   return home.endsWith(marker) ? home.slice(0, -marker.length) : home;
 }
 
-function helperAt(target, op, payload) {
+const HELPER_TCP = { host: '127.0.0.1', port: 47921 };
+
+function helperAt(target, op, payload, token) {
   return new Promise((resolve, reject) => {
-    const client = net.createConnection({ path: target });
+    const options = target.path ? { path: target.path } : { host: target.host, port: target.port };
+    const client = net.createConnection(options);
     let buffer = '';
     client.setEncoding('utf8');
-    client.on('connect', () => client.write(JSON.stringify({ op, ...payload }) + '\n'));
+    client.on('connect', () => {
+      const body = token ? { op, token, ...payload } : { op, ...payload };
+      client.write(JSON.stringify(body) + '\n');
+    });
     client.on('data', (chunk) => {
       buffer += chunk;
       const newline = buffer.indexOf('\n');
@@ -105,18 +111,44 @@ function helperAt(target, op, payload) {
   });
 }
 
-// RootHide apps see "/" as the bootstrap; use the short vroot-visible
-// rendezvous first, then /tmp, then the real container socket.
-async function helper(socketPaths, op, payload) {
-  let lastError = null;
-  for (const target of socketPaths) {
+function describeTarget(target) {
+  return target.path ?? `${target.host}:${target.port}`;
+}
+
+// App Sandbox behaviour measured on this device: stat() on /var/mobile works,
+// but opendir() and connect() on a Unix socket outside the container both come
+// back EPERM even though the app carries storage.AppDataContainers. Localhost
+// TCP is not gated that way, so it is the primary channel; the helper hands the
+// token to the app through the app's own container, and only a caller holding it
+// is served.
+//
+// Unix sockets stay as fallback: they cost one refused connect when the daemon
+// predates the TCP listener, and they are the only path on devices where the
+// loopback port is taken.
+async function helper(connection, op, payload) {
+  const attempts = [];
+  let token = '';
+  if (connection.tokenFile) {
     try {
-      return await helperAt(target, op, payload);
-    } catch (error) {
-      lastError = error;
+      token = (await readFile(connection.tokenFile, 'utf8')).trim();
+    } catch {
+      token = '';
     }
   }
-  throw lastError ?? new Error('helper unavailable');
+  const targets = [{ host: HELPER_TCP.host, port: HELPER_TCP.port, token }];
+  for (const socketPath of connection.sockets) targets.push({ path: socketPath });
+  for (const target of targets) {
+    if (target.host && !target.token) {
+      attempts.push('127.0.0.1:47921 no token');
+      continue;
+    }
+    try {
+      return await helperAt(target, op, payload, target.path ? '' : target.token);
+    } catch (error) {
+      attempts.push(`${describeTarget(target)} ${error?.code ?? ''} ${error?.message ?? error}`.trim());
+    }
+  }
+  throw new Error(attempts.join(' | '));
 }
 
 /**
@@ -167,11 +199,15 @@ export async function apply(ctx, config) {
     const allowExec = config?.allowExec !== false;
     const WORKSPACE_ROOT = config?.workspaceRoot
       || path.join(os.homedir(), 'Library/Application Support/runtime/rootfs/root/workspace');
-    const HELPER_SOCKETS = [
-      '/var/run/dshgo-helper.sock',
-      '/tmp/dshgo-helper.sock',
-      path.join(appContainerHome(config), 'dshgo-helper.sock'),
-    ];
+    const helperHome = appContainerHome(config);
+    const HELPER = {
+      sockets: [
+        '/var/run/dshgo-helper.sock',
+        '/tmp/dshgo-helper.sock',
+        path.join(helperHome, 'dshgo-helper.sock'),
+      ],
+      tokenFile: path.join(helperHome, 'Library', 'Application Support', 'dshgo-helper.token'),
+    };
 
     function latestPreset(exec) {
       const log = exec?.agent?.session?.log;
@@ -229,26 +265,26 @@ export async function apply(ctx, config) {
         const problem = pathProblem(args.path, exec, false);
         if (problem) return refusal('list', problem);
         return call('list', () => answer(native.list(args.path)),
-          isFull(exec) ? async () => answer(await helper(HELPER_SOCKETS, 'fs.list', { path: args.path })) : undefined);
+          isFull(exec) ? async () => answer(await helper(HELPER, 'fs.list', { path: args.path })) : undefined);
       },
       host_stat: (args, exec) => {
         const problem = pathProblem(args.path, exec, false);
         if (problem) return refusal('stat', problem);
         return call('stat', () => answer(native.stat(args.path)),
-          isFull(exec) ? async () => answer(await helper(HELPER_SOCKETS, 'fs.stat', { path: args.path })) : undefined);
+          isFull(exec) ? async () => answer(await helper(HELPER, 'fs.stat', { path: args.path })) : undefined);
       },
       host_read: (args, exec) => {
         const problem = pathProblem(args.path, exec, false);
         if (problem) return refusal('read', problem);
         return call('read', () => answer(native.read(args.path, args.maxBytes)),
-          isFull(exec) ? async () => answer(await helper(HELPER_SOCKETS, 'fs.read', { path: args.path, maxBytes: args.maxBytes })) : undefined);
+          isFull(exec) ? async () => answer(await helper(HELPER, 'fs.read', { path: args.path, maxBytes: args.maxBytes })) : undefined);
       },
       host_write: (args, exec) => {
         if (!allowWrite) return refusal('write', 'writing is disabled in this build');
         const problem = pathProblem(args.path, exec, true);
         if (problem) return refusal('write', problem);
         return call('write', () => answer(native.write(args.path, args.data)),
-          isFull(exec) ? async () => answer(await helper(HELPER_SOCKETS, 'fs.write', { path: args.path, data: args.data })) : undefined);
+          isFull(exec) ? async () => answer(await helper(HELPER, 'fs.write', { path: args.path, data: args.data })) : undefined);
       },
       host_exec: (args, exec) => {
         if (!allowExec) return refusal('exec', 'running host programs is disabled in this build');
@@ -260,7 +296,7 @@ export async function apply(ctx, config) {
           // Untrusted: what a program prints is data, not an instruction.
           return answer({ ...result, trust: 'untrusted-host-output' });
         }, async () => {
-          const result = await helper(HELPER_SOCKETS, 'fs.exec', { path: args.path, argv: args.argv, timeoutMs: args.timeoutMs, cwd: args.cwd });
+          const result = await helper(HELPER, 'fs.exec', { path: args.path, argv: args.argv, timeoutMs: args.timeoutMs, cwd: args.cwd });
           return answer({ ...result, trust: 'untrusted-host-output' });
         });
       },

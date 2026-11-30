@@ -430,7 +430,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
   /// upload. The URL is only a fallback for builds that dropped the asset.
   static const _debAsset = 'assets/helper/dshgo-helper.deb';
   static const _debUrl =
-      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.7_iphoneos-arm64.deb';
+      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.8_iphoneos-arm64.deb';
   bool _installed = false;
   bool _busy = false;
   bool _waiting = false;
@@ -462,11 +462,25 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
 
   Future<bool> _socketExists() async {
     // RootHide maps "/" to the bootstrap; the helper publishes short
-    // rendezvous sockets at the vroot-visible /var/run and /tmp.
+    // rendezvous sockets at the vroot-visible /var/run and /tmp. Those exist
+    // only while the daemon runs.
     for (final path in const ['/var/run/dshgo-helper.sock', '/tmp/dshgo-helper.sock']) {
       if (await File(path).exists()) return true;
     }
-    return false;
+    // The App sandbox answers EPERM for Unix sockets outside the container on
+    // this platform, so the daemon also listens on loopback. A refused TCP
+    // connect means "not running", which is the same answer as a missing file.
+    try {
+      final socket = await Socket.connect(
+        '127.0.0.1',
+        47921,
+        timeout: const Duration(milliseconds: 400),
+      );
+      socket.destroy();
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _refresh() async {

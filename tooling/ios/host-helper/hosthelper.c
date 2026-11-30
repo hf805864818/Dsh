@@ -20,6 +20,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -29,9 +31,15 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "1.1.7"
+#define VERSION "1.1.8"
 #define BUNDLE_ID "io.github.ccch1mneyyy.dshgo"
 #define SOCKET_NAME "dshgo-helper.sock"
+// Loopback TCP rendezvous. iOS/App Sandbox denies connect() on Unix sockets
+// outside the container (EPERM) even for this App, while localhost TCP is
+// always allowed. Root-only privileges stay with the daemon; the token file
+// inside the App container is what proves the caller is DSH Go.
+#define TCP_PORT 47921
+#define TOKEN_NAME "dshgo-helper.token"
 #define LOG_PATH "/tmp/dshgo-helper.log"
 #define MAX_READ ((size_t)8 * 1024 * 1024)
 #define MAX_WRITE ((size_t)16 * 1024 * 1024)
@@ -58,6 +66,8 @@ static int g_bound = 0;
 static int g_rendezvous_fds[MAX_RENDEZVOUS];
 static char *g_rendezvous_paths[MAX_RENDEZVOUS];
 static int g_rendezvous_count = 0;
+static int g_tcp_fd = -1;
+static char g_token[33];
 
 typedef struct {
     char *data;
@@ -730,6 +740,60 @@ static void add_rendezvous(const char *path) {
     log_line("rendezvous %s", path);
 }
 
+static void make_token(void) {
+    unsigned char raw[16];
+    arc4random_buf(raw, sizeof(raw));
+    for (size_t i = 0; i < sizeof(raw); i++) snprintf(g_token + i * 2, 3, "%02x", raw[i]);
+    g_token[32] = '\0';
+}
+
+/* The App reads this from its own container, which its sandbox allows. Another
+   app cannot read DSH Go's container, so the token stays private. */
+static void write_token(const char *container) {
+    if (!container || !container[0] || !g_token[0]) return;
+    char *dir = xasprintf("%s/Library/Application Support", container);
+    if (!dir) return;
+    mkdir(dir, 0755);
+    char *path = xasprintf("%s/%s", dir, TOKEN_NAME);
+    if (path) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            char line[40];
+            int n = snprintf(line, sizeof(line), "%s\n", g_token);
+            if (n > 0) (void)write(fd, line, (size_t)n);
+            close(fd);
+            chown(path, 501, 501);
+            chmod(path, 0644);
+        } else {
+            log_line("token write failed %s: %s", path, strerror(errno));
+        }
+        free(path);
+    }
+    free(dir);
+}
+
+static void setup_tcp(void) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        log_line("tcp socket failed: %s", strerror(errno));
+        return;
+    }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(TCP_PORT);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(fd, 16) < 0) {
+        log_line("tcp bind failed: %s", strerror(errno));
+        close(fd);
+        return;
+    }
+    g_tcp_fd = fd;
+    log_line("tcp 127.0.0.1:%d", TCP_PORT);
+}
+
 static void setup_rendezvous(void) {
     if (g_jbroot) {
         char *dir = xasprintf("%s/private/var/run", g_jbroot);
@@ -1176,7 +1240,7 @@ static void write_all(int fd, const char *data, size_t len) {
     }
 }
 
-static void serve_client(int client) {
+static void serve_client(int client, int require_token) {
     sbuf request;
     sb_init(&request);
     char buffer[8192];
@@ -1198,21 +1262,31 @@ static void serve_client(int client) {
     if (!parsed) {
         sb_puts(&response, "{\"ok\":false,\"error\":\"invalid JSON request\"}");
     } else {
-        sbuf value;
-        sb_init(&value);
-        char *error = NULL;
-        if (dispatch(parsed, &value, &error) == 0) {
-            sb_puts(&response, "{\"ok\":true,\"value\":");
-            sb_put(&response, value.data ? value.data : "null", value.len);
-            sb_putc(&response, '}');
-        } else {
-            const char *message = error ? error : "helper error";
-            sb_puts(&response, "{\"ok\":false,\"error\":");
-            json_escape(&response, message, strlen(message));
-            sb_putc(&response, '}');
+        int authorized = 1;
+        if (require_token) {
+            jval *token = json_get(parsed, "token");
+            authorized = token && token->type == J_STR && g_token[0] &&
+                         strcmp(token->string, g_token) == 0;
         }
-        free(error);
-        sb_free(&value);
+        if (!authorized) {
+            sb_puts(&response, "{\"ok\":false,\"error\":\"unauthorized\"}");
+        } else {
+            sbuf value;
+            sb_init(&value);
+            char *error = NULL;
+            if (dispatch(parsed, &value, &error) == 0) {
+                sb_puts(&response, "{\"ok\":true,\"value\":");
+                sb_put(&response, value.data ? value.data : "null", value.len);
+                sb_putc(&response, '}');
+            } else {
+                const char *message = error ? error : "helper error";
+                sb_puts(&response, "{\"ok\":false,\"error\":");
+                json_escape(&response, message, strlen(message));
+                sb_putc(&response, '}');
+            }
+            free(error);
+            sb_free(&value);
+        }
         json_free(parsed);
     }
     sb_putc(&response, '\n');
@@ -1271,6 +1345,7 @@ static void bind_all(char **paths, int count) {
             log_line("bind failed in %s: %s", g_containers[i], strerror(errno));
         } else {
             g_fds[i] = fd;
+            write_token(g_containers[i]);
             log_line("listening %s", g_sockets[i] ? g_sockets[i] : "?");
         }
     }
@@ -1301,9 +1376,11 @@ int main(void) {
     signal(SIGTERM, on_terminate);
     signal(SIGINT, on_terminate);
     g_jbroot = find_jbroot();
+    make_token();
     log_line("start version=%s uid=%u jbroot=%s", VERSION, (unsigned)getuid(),
              g_jbroot ? g_jbroot : "(none)");
     setup_rendezvous();
+    setup_tcp();
 
     for (;;) {
         char *paths[MAX_CONTAINERS];
@@ -1340,6 +1417,10 @@ int main(void) {
             FD_SET(g_rendezvous_fds[i], &readable);
             if (g_rendezvous_fds[i] > max_fd) max_fd = g_rendezvous_fds[i];
         }
+        if (g_tcp_fd >= 0) {
+            FD_SET(g_tcp_fd, &readable);
+            if (g_tcp_fd > max_fd) max_fd = g_tcp_fd;
+        }
         if (max_fd < 0) {
             sleep(RESCAN_SECONDS);
             continue;
@@ -1350,14 +1431,18 @@ int main(void) {
             for (int i = 0; i < g_bound; i++) {
                 if (g_fds[i] >= 0 && FD_ISSET(g_fds[i], &readable)) {
                     int client = accept(g_fds[i], NULL, NULL);
-                    if (client >= 0) serve_client(client);
+                    if (client >= 0) serve_client(client, 0);
                 }
             }
             for (int i = 0; i < g_rendezvous_count; i++) {
                 if (g_rendezvous_fds[i] >= 0 && FD_ISSET(g_rendezvous_fds[i], &readable)) {
                     int client = accept(g_rendezvous_fds[i], NULL, NULL);
-                    if (client >= 0) serve_client(client);
+                    if (client >= 0) serve_client(client, 0);
                 }
+            }
+            if (g_tcp_fd >= 0 && FD_ISSET(g_tcp_fd, &readable)) {
+                int client = accept(g_tcp_fd, NULL, NULL);
+                if (client >= 0) serve_client(client, 1);
             }
         }
     }
