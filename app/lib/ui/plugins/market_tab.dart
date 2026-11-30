@@ -420,36 +420,91 @@ class MarketCard extends ConsumerWidget {
 /// 系统组件：清单里的 .deb（root helper 等），下载后交给 Sileo/Filza 安装。
 /// 卡片状态来自三处证据：dpkg 说装没装、回环进程说跑没跑、清单给最新版本。
 /// 只看「进程还活着」会把「已卸载但 daemon 残留」误判成已安装，这里不再这么做。
-class _HostPackagesSection extends ConsumerWidget {
+///
+/// 分组标题右边的「有更新」来自每张卡片回调上来的状态，不再另拉一遍 dpkg。
+class _HostPackagesSection extends ConsumerStatefulWidget {
   const _HostPackagesSection();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_HostPackagesSection> createState() => _HostPackagesSectionState();
+}
+
+class _HostPackagesSectionState extends ConsumerState<_HostPackagesSection> {
+  final Map<String, HostPackageState> _states = <String, HostPackageState>{};
+
+  void _remember(String id, HostPackageState state) {
+    if (!mounted) return;
+    final previous = _states[id];
+    if (previous != null &&
+        previous.status == state.status &&
+        previous.installedVersion == state.installedVersion &&
+        previous.runningVersion == state.runningVersion) {
+      return;
+    }
+    setState(() => _states[id] = state);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final catalog = ref.watch(hostPackagesProvider);
     final packages = catalog.value?.packages ?? const <HostPackage>[];
     if (packages.isEmpty) return const SizedBox.shrink();
     // 清单来自包内副本时说明五个源都没拉到：卡片照常显示，但要标出来，
     // 免得用户以为是 release 上的最新版本。
     final offline = catalog.value?.source == 'asset';
+    final hasUpdate = packages.any((package) => _states[package.id]?.status == HostPackageStatus.outdated);
+    final accent = Theme.of(context).colorScheme.primary;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 这一组的标题跟着内容走：没有包时整组不出现，不留一个空标题。
-        const _SectionTitle('破小鸭'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text('破小鸭', style: groupTitleStyle(context)),
+                ),
+              ),
+              if (hasUpdate)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(shape: BoxShape.circle, color: accent),
+                    ),
+                    const SizedBox(width: 6),
+                    Text('有更新', style: Theme.of(context).textTheme.labelSmall?.copyWith(color: accent)),
+                  ],
+                ),
+            ],
+          ),
+        ),
         for (final package in packages)
-          _HostPackageCard(key: ValueKey(package.id), package: package, offline: offline),
+          _HostPackageCard(
+            key: ValueKey(package.id),
+            package: package,
+            offline: offline,
+            onState: (state) => _remember(package.id, state),
+          ),
       ],
     );
   }
 }
 
 class _HostPackageCard extends StatefulWidget {
-  const _HostPackageCard({super.key, required this.package, this.offline = false});
+  const _HostPackageCard({super.key, required this.package, this.offline = false, this.onState});
 
   final HostPackage package;
 
   /// 清单来自包内副本（远端五个源都没拉到）。
   final bool offline;
+
+  /// 状态变化时回调给分组，用来点亮标题右边的「有更新」。
+  final ValueChanged<HostPackageState>? onState;
 
   @override
   State<_HostPackageCard> createState() => _HostPackageCardState();
@@ -511,6 +566,7 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
       _state = next;
       if (next.isInstalled) _waiting = false;
     });
+    widget.onState?.call(next);
   }
 
   /// 直链优先，连不上 / 超时才换加速代理（顺序见 [githubProxyPrefixes]）。

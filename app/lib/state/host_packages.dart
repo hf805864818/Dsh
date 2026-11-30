@@ -511,7 +511,47 @@ int compareVersions(String a, String b) {
   return 0;
 }
 
-final hostPackagesProvider = FutureProvider<HostPackageCatalog>((ref) => HostPackageCatalog.load());
+/// 清单多久重拉一次。6 小时内不重复，超过才在进入插件页 / 回前台时刷新。
+const hostPackageCatalogTtl = Duration(hours: 6);
+
+/// 清单的持有者：先给旧值，再换新值，失败不清空。
+///
+/// 原来的 FutureProvider 一个进程只加载一次，仓库改了版本、App 不重启就永远
+/// 看不到「更新」；这里补上刷新与 TTL。
+class HostPackageCatalogNotifier extends AsyncNotifier<HostPackageCatalog> {
+  DateTime? _loadedAt;
+
+  @override
+  Future<HostPackageCatalog> build() async {
+    final catalog = await HostPackageCatalog.load();
+    _loadedAt = DateTime.now();
+    return catalog;
+  }
+
+  /// 下拉刷新用：保留旧清单直到新的回来；失败继续用旧的。
+  Future<void> refresh() async {
+    final previous = state.value;
+    if (previous == null) state = const AsyncLoading();
+    try {
+      final next = await HostPackageCatalog.load();
+      _loadedAt = DateTime.now();
+      state = AsyncData(next);
+    } catch (error, stack) {
+      state = previous != null ? AsyncData(previous) : AsyncError(error, stack);
+    }
+  }
+
+  /// 页面重新可见时用：只有缓存过期才真的去拉。
+  Future<void> refreshIfStale({Duration ttl = hostPackageCatalogTtl}) async {
+    final at = _loadedAt;
+    if (at != null && DateTime.now().difference(at) < ttl) return;
+    await refresh();
+  }
+}
+
+final hostPackagesProvider = AsyncNotifierProvider<HostPackageCatalogNotifier, HostPackageCatalog>(
+  HostPackageCatalogNotifier.new,
+);
 
 String? _string(Object? value) => value is String && value.isNotEmpty ? value : null;
 

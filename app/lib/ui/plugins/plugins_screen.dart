@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../plugins/native/native_state.dart';
+import '../../state/host_packages.dart';
 import '../../state/hosts_state.dart';
 import '../../state/plugins_state.dart';
 import '../common/ask_ai.dart';
@@ -33,13 +34,14 @@ class PluginsScreen extends ConsumerStatefulWidget {
   ConsumerState<PluginsScreen> createState() => _PluginsScreenState();
 }
 
-class _PluginsScreenState extends ConsumerState<PluginsScreen> {
+class _PluginsScreenState extends ConsumerState<PluginsScreen> with WidgetsBindingObserver {
   PluginsTab _tab = PluginsTab.installed;
   bool _refreshing = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.initialTab == PluginsTab.market) {
       if (ref.read(marketDisclaimerProvider).value == true) {
         _tab = PluginsTab.market;
@@ -51,6 +53,9 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
     }
     // A list read earlier (the chat page keeps it) may miss what was added
     // since, in the terminal or by the agent: read it again, quietly.
+    // The host manifest changes in the repo, not here: refresh it when it is
+    // older than the TTL, so a new helper version shows up without a restart.
+    unawaited(ref.read(hostPackagesProvider.notifier).refreshIfStale());
     if (ref.read(installedPluginsProvider).hasValue) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -65,6 +70,20 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
       if (!await ref.read(marketDisclaimerProvider.notifier).confirm(context)) return;
     }
     if (mounted && _tab != tab) setState(() => _tab = tab);
+    unawaited(ref.read(hostPackagesProvider.notifier).refreshIfStale());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(ref.read(hostPackagesProvider.notifier).refreshIfStale());
+    }
   }
 
   Future<void> _refresh() async {
@@ -74,6 +93,9 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> {
     try {
       // Installed entries use this catalogue for update and withdrawal notices.
       ref.invalidate(officialMarketProvider);
+      // The helper manifest lives in the repo: a pull must re-read it too, or
+      // 「更新」 never appears until the app restarts.
+      unawaited(ref.read(hostPackagesProvider.notifier).refresh());
       if (_tab == PluginsTab.installed) {
         rereadNativeContributions(ref);
         await ref.read(installedPluginsProvider.notifier).refresh();
