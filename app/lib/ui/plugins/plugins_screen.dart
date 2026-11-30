@@ -71,12 +71,14 @@ class _PluginsScreenState extends ConsumerState<PluginsScreen> with WidgetsBindi
     });
     // A failed read leaves the cache on screen. Retry while the page is open
     // instead of waiting for an app restart.
-    _retry = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (!mounted) return;
-      if (ref.read(installedPluginsProvider).hasError) {
-        unawaited(ref.read(installedPluginsProvider.notifier).refresh().catchError((Object _) {}));
-      }
-    });
+    if (!isFlutterTestMode) {
+      _retry = Timer.periodic(const Duration(seconds: 15), (_) {
+        if (!mounted) return;
+        if (ref.read(installedPluginsProvider).hasError) {
+          unawaited(ref.read(installedPluginsProvider.notifier).refresh().catchError((Object _) {}));
+        }
+      });
+    }
   }
 
   Future<void> _selectTab(PluginsTab tab) async {

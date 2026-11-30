@@ -252,6 +252,18 @@ Future<Uint8List> fetchHostPackage(
   }
 }
 
+/// `flutter test` runs widget tests with a fake clock. Periodic timers left
+/// behind by a page that unmounts make the framework fail the test; production
+/// polling must not run there.
+bool get isFlutterTestMode {
+  if (const bool.fromEnvironment('FLUTTER_TEST')) return true;
+  try {
+    return Platform.environment['FLUTTER_TEST'] == 'true';
+  } catch (_) {
+    return false;
+  }
+}
+
 /// 远端清单 + 内置兜底。
 class HostPackageCatalog {
   const HostPackageCatalog({required this.packages, this.source = 'asset'});
@@ -268,14 +280,7 @@ class HostPackageCatalog {
   /// tool versions, an environment variable in others). Widget tests must not
   /// reach the network: their fake clock ends while the manifest timeout is
   /// still pending, which fails the test with "Pending timers".
-  static bool get _testMode {
-    if (const bool.fromEnvironment('FLUTTER_TEST')) return true;
-    try {
-      return Platform.environment['FLUTTER_TEST'] == 'true';
-    } catch (_) {
-      return false;
-    }
-  }
+  static bool get _testMode => isFlutterTestMode;
 
   static Future<HostPackageCatalog> load({http.Client? client}) async {
     if (_testMode) {
@@ -646,6 +651,7 @@ final hostPackageStatesProvider = StreamProvider.autoDispose<Map<String, HostPac
     }
     if (!ref.mounted) return;
     yield next;
+    if (isFlutterTestMode) return;
     await Future<void>.delayed(const Duration(seconds: 5));
   }
 });

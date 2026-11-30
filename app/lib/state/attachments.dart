@@ -95,6 +95,10 @@ const maxAttachments = 9;
 /// (`MAX_TOTAL_BYTES`) matches this.
 const maxMessageBytes = 2 * 1000 * 1000 * 1000;
 
+/// Path-less attachments are still held in the phone's heap; keep the old
+/// 400 MB ceiling for them. Path-backed files use [maxMessageBytes].
+const maxInMemoryMessageBytes = 400 * 1024 * 1024;
+
 /// Media type when [bytes] is an image DSH accepts inline, else null.
 String? inlineImageType(Uint8List bytes) {
   bool at(int offset, List<int> sig) {
@@ -152,8 +156,10 @@ int totalAttachmentBytes(Iterable<DraftAttachment> attachments) {
 /// fits. Checked in every path that grows the tray, so repeated picks cannot
 /// pile past [maxMessageBytes] (or [limit], a smaller carrier such as the web
 /// page's composer).
-String? attachmentBudgetProblem(int heldBytes, DraftAttachment a, {int limit = maxMessageBytes}) =>
-    heldBytes + a.size > limit ? appL10n.stateAttachmentTotalLimit : null;
+String? attachmentBudgetProblem(int heldBytes, DraftAttachment a, {int limit = maxMessageBytes}) {
+  final cap = a.path == null && limit == maxMessageBytes ? maxInMemoryMessageBytes : limit;
+  return heldBytes + a.size > cap ? appL10n.stateAttachmentTotalLimit : null;
+}
 
 /// The system pickers behind the composer's ＋ menu. Tests swap in a fake.
 abstract class AttachmentPicker {
@@ -260,8 +266,15 @@ Future<PickedAttachments> _readAttachmentFiles(
       problem ??= appL10n.stateAttachmentFileLimit(file.name);
       continue;
     }
-    if (length != null && usedBytes + length > maxMessageBytes) {
+    final messageBudget = file.path == null ? maxInMemoryMessageBytes : maxMessageBytes;
+    if (length != null && usedBytes + length > messageBudget) {
       problem ??= appL10n.stateAttachmentTotalLimit;
+      continue;
+    }
+    if (length != null && length > maxInMemoryFileBytes && file.path == null) {
+      // No path and too large for the in-memory picker: refuse before reading
+      // the whole file into the heap. A path-backed pick is handled below.
+      problem ??= appL10n.stateAttachmentFileLimit(file.name);
       continue;
     }
     if (length != null && length > maxInMemoryAttachmentBytes && file.path != null) {
@@ -307,7 +320,7 @@ Future<PickedAttachments> _readAttachmentFiles(
           tooLarge = true;
           break; // Cancels the stream without retaining the excess chunk.
         }
-        if (chunk.length > maxMessageBytes - usedBytes - bytes.length) {
+        if (chunk.length > messageBudget - usedBytes - bytes.length) {
           tooLarge = true;
           overMessageBudget = true;
           break;

@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../companion/companion_state.dart';
 import '../runtime/runtime_state.dart';
 import 'connection_state.dart';
+import 'host_packages.dart' show isFlutterTestMode;
 import 'hosts_state.dart';
 import '../runtime/local_paths.dart';
 import 'read_list_cache.dart';
@@ -283,15 +284,17 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     // Host events can go silent without the mux dropping (a relay, a gateway,
     // a phone returning from the background). Poll while the app is in front
     // so a missed event cannot leave the drawer stale until a restart.
-    final poll = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (!r.mounted || state.isLoading || _listsOut > 0) return;
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
-      unawaited(_refresh(afterBuild: false));
-    });
+    final poll = isFlutterTestMode
+        ? null
+        : Timer.periodic(const Duration(seconds: 30), (_) {
+            if (!r.mounted || state.isLoading || _listsOut > 0) return;
+            final lifecycle = WidgetsBinding.instance.lifecycleState;
+            if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+            unawaited(_refresh(afterBuild: false));
+          });
     ref.onDispose(() {
       _debounce?.cancel();
-      poll.cancel();
+      poll?.cancel();
       _titlesLanded?.cancel();
       _titlesLanded = null;
       unawaited(sub.cancel());

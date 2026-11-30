@@ -11,6 +11,7 @@ import '../usage/usage_stats.dart';
 import 'attachments.dart';
 import 'chat_error_text.dart';
 import 'connection_state.dart';
+import 'host_packages.dart' show isFlutterTestMode;
 import 'hosts_state.dart';
 import 'models_state.dart';
 import 'notify_state.dart' show appForegroundProvider;
@@ -803,7 +804,7 @@ class ChatController extends Notifier<ChatState> {
   /// follow stream itself went silent, which a resync repairs.
   void _armSettleWatchdog(String requestId) {
     _settleWatchdog?.cancel();
-    if (!ref.mounted) return;
+    if (!ref.mounted || isFlutterTestMode) return;
     _settleWatchdog = Timer(const Duration(seconds: 20), () async {
       if (!ref.mounted) return;
       bool echoed() =>
