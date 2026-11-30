@@ -51,6 +51,9 @@ void main() {
       final ah = fakeHost(ac, label: 'A');
       final bh = fakeHost(bc, kind: HostKind.ssh, label: 'B');
       usePhoneView(tester);
+      // 破小鸭 sits above the market sections; a taller view makes the
+      // cards this test taps build and stay hit-testable.
+      tester.view.physicalSize = const Size(780, 2600);
       await tester.pumpWidget(
         testApp(
           const PluginsScreen(initialTab: PluginsTab.market),

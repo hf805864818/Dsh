@@ -19,6 +19,9 @@ void main() {
         bundleJson('dsh-approval-gate', version: update ? '0.3.0' : '0.4.0'),
       ];
       usePhoneView(tester);
+      // 破小鸭 sits above the market sections; a taller view makes the
+      // cards this test taps build and stay hit-testable.
+      tester.view.physicalSize = const Size(780, 2600);
       await tester.pumpWidget(
         testApp(const PluginsScreen(initialTab: PluginsTab.market), overrides: pluginOverrides(fakeHost(client))),
       );

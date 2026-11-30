@@ -69,6 +69,9 @@ Future<RestartBridge> installAndOfferRestart(
   double scale = 1,
 }) async {
   usePhoneView(tester);
+  // 破小鸭 sits above the market sections; a taller view makes the
+  // cards this test taps build and stay hit-testable.
+  tester.view.physicalSize = const Size(780, 2600);
   tester.view.physicalSize = Size(width * 2, 1688);
   final bridge = RestartBridge(outcome);
   final carrier = FakePluginCarrier();

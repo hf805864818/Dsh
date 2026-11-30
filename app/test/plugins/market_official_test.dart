@@ -332,8 +332,10 @@ void main() {
       // The tags' colours: amber for medium, red for high.
       final colors = DshColors.of(tester.element(card('天气')));
       Color fill(String text) {
+        // Scope to 天气: the 破小鸭 cards above also carry risk badges.
+        final label = find.descendant(of: card('天气'), matching: find.text(text)).first;
         final box = tester.widget<DecoratedBox>(
-          find.ancestor(of: find.text(text).first, matching: find.byType(DecoratedBox)).first,
+          find.ancestor(of: label, matching: find.byType(DecoratedBox)).first,
         );
         return (box.decoration as ShapeDecoration).color!;
       }
