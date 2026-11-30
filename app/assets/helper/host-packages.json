@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-11-30T06:00:00Z",
+  "updatedAt": "2026-11-30T07:30:00Z",
   "packages": [
     {
       "id": "dshgo-helper",
@@ -10,10 +10,6 @@
       "subtitle": "独立 root helper · 本地回环 · 一次安装",
       "version": "1.1.8",
       "url": "https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.8_iphoneos-arm64.deb",
-      "mirrors": [
-        "https://gh-proxy.com/https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.8_iphoneos-arm64.deb",
-        "https://ghfast.top/https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.8_iphoneos-arm64.deb"
-      ],
       "host": "127.0.0.1",
       "port": 47921,
       "badges": [
@@ -21,10 +17,10 @@
         { "label": "高风险", "tone": "warning" }
       ],
       "guide": [
-        "点「获取」，App 从发布页下载最新 .deb（直连失败自动走镜像）。",
-        "在分享面板里选择 Sileo 或 Filza 安装。",
+        "点「获取」：先直连 GitHub；直连失败或超时，才依次走 ghfast.top、gh-proxy.com、gh-proxy.org、ghproxy.net。",
+        "下载完成后在分享面板选 Sileo 或 Filza 安装。",
         "RootHide 转换 arm64→arm64e 可能要 2-3 分钟，卡片显示「安装中」。",
-        "装好后卡片自动变成「已安装」，并显示实际版本号；有新版本时显示「更新」。"
+        "装好后卡片自动变成「已安装」并显示实际版本；release 上有新版本时显示「更新」。"
       ]
     }
   ]

@@ -177,8 +177,9 @@ flutter:
     - assets/engine/auth/siwc/
     # 社区 hub content shipped with the app (lib/state/community_state.dart),
     # shown until a newer community.json is fetched.
-    # The root helper .deb shipped inside the IPA; the market card shares it
-    # to Sileo/Filza instead of asking the user to download it again.
+    # The host-package manifest only. The .deb itself is fetched from the
+    # GitHub release at runtime (direct first, then proxies); keeping a copy in
+    # the IPA made every version bump a chance to ship a stale package.
     - assets/helper/
     - assets/community/
     # Glass-gradient feature tiles (lib/ui/common/feature_tile.dart), 288px WebP.

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,7 @@ class HostPackage {
     required this.version,
     required this.url,
     this.mirrors = const <String>[],
+    this.proxies = githubProxyPrefixes,
     this.badges = const <HostBadge>[],
     this.guide = const <String>[],
     this.host = '127.0.0.1',
@@ -47,8 +49,11 @@ class HostPackage {
   /// 直连下载地址。
   final String url;
 
-  /// 镜像地址（按顺序尝试）。
+  /// 清单里额外指定的完整镜像地址（非 GitHub 源也适用）。
   final List<String> mirrors;
+
+  /// GitHub 加速代理前缀；只有直链失败或超时才用到。
+  final List<String> proxies;
 
   final List<HostBadge> badges;
 
@@ -68,6 +73,7 @@ class HostPackage {
     version: _string(json['version']) ?? '0.0.0',
     url: _string(json['url']) ?? '',
     mirrors: _stringList(json['mirrors']),
+    proxies: _stringList(json['proxies']).isEmpty ? githubProxyPrefixes : _stringList(json['proxies']),
     badges: [
       for (final item in _list(json['badges']))
         if (item is Map<String, dynamic>)
@@ -88,6 +94,139 @@ class HostBadge {
   final String tone;
 }
 
+/// GitHub 加速代理，顺序就是回退顺序：直连不通或超时才轮到它们。
+/// 只对 GitHub 域名拼接；其它主机的包不受影响。
+const githubProxyPrefixes = <String>[
+  'https://ghfast.top/',
+  'https://gh-proxy.com/',
+  'https://gh-proxy.org/',
+  'https://ghproxy.net/',
+];
+
+/// 能走上面那组代理的 GitHub 下载域名。
+const githubDownloadHosts = <String>{
+  'github.com',
+  'www.github.com',
+  'raw.githubusercontent.com',
+  'objects.githubusercontent.com',
+  'codeload.github.com',
+  'gist.githubusercontent.com',
+};
+
+/// 直链给 15 秒；代理慢一些，给 20 秒。超时即换下一个源。
+const hostDirectTimeout = Duration(seconds: 15);
+const hostFallbackTimeout = Duration(seconds: 20);
+const hostManifestTimeout = Duration(seconds: 6);
+
+/// 清单本身不值得等太久：整条链最多 12 秒，超了就先用内置清单把卡片画出来。
+const hostManifestBudget = Duration(seconds: 12);
+
+bool isGithubDownloadUrl(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+  return githubDownloadHosts.contains(uri.host.toLowerCase());
+}
+
+/// 下载顺序：直链 →（GitHub 源）四个加速代理 → 清单里的显式镜像。
+/// 去重，空串跳过。
+List<String> downloadSourceChain({
+  required String url,
+  List<String> proxies = githubProxyPrefixes,
+  List<String> mirrors = const <String>[],
+}) {
+  final sources = <String>[];
+  void add(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty || sources.contains(trimmed)) return;
+    sources.add(trimmed);
+  }
+
+  add(url);
+  if (isGithubDownloadUrl(url)) {
+    for (final proxy in proxies) {
+      final base = proxy.endsWith('/') ? proxy : '$proxy/';
+      add('$base$url');
+    }
+  }
+  for (final mirror in mirrors) {
+    add(mirror);
+  }
+  return sources;
+}
+
+/// 一个卡片对应包的完整下载顺序。
+List<String> hostPackageSources(HostPackage package) =>
+    downloadSourceChain(url: package.url, proxies: package.proxies, mirrors: package.mirrors);
+
+/// 代理挂掉时常回 200 + 一张 HTML 错误页；只有真正的 ar 归档才是 .deb。
+bool looksLikeDeb(List<int> bytes) {
+  const magic = <int>[0x21, 0x3C, 0x61, 0x72, 0x63, 0x68, 0x3E, 0x0A]; // !<arch>\n
+  if (bytes.length < magic.length) return false;
+  for (var i = 0; i < magic.length; i += 1) {
+    if (bytes[i] != magic[i]) return false;
+  }
+  return true;
+}
+
+/// 所有源都失败时抛出，带上每个源的失败原因，直接显示给用户看。
+class HostDownloadException implements Exception {
+  const HostDownloadException(this.attempts);
+
+  final List<String> attempts;
+
+  @override
+  String toString() => attempts.isEmpty ? '下载失败：没有可用的下载地址' : '下载失败：${attempts.join(' | ')}';
+}
+
+/// 每开始试一个源回调一次，UI 用来显示「正在从 ghfast.top 下载（1/5）」。
+typedef HostDownloadProgress = void Function(int index, int total, String url);
+
+/// 按 [hostPackageSources] 的顺序拉取 .deb。
+///
+/// 直链优先；直连报错、超时、非 200、内容不是 deb，都会继续试下一个代理。
+/// 全部失败就抛 [HostDownloadException]，**没有内置 deb 兜底**——内置副本
+/// 一旦随版本漂移，用户装到的就是旧包，所以只认远端 release。
+Future<Uint8List> fetchHostPackage(
+  HostPackage package, {
+  http.Client? client,
+  HostDownloadProgress? onAttempt,
+}) async {
+  final httpClient = client ?? http.Client();
+  final attempts = <String>[];
+  try {
+    final sources = hostPackageSources(package);
+    for (var i = 0; i < sources.length; i += 1) {
+      final url = sources[i];
+      onAttempt?.call(i + 1, sources.length, url);
+      final timeout = i == 0 ? hostDirectTimeout : hostFallbackTimeout;
+      try {
+        final response = await httpClient.get(Uri.parse(url)).timeout(timeout);
+        if (response.statusCode != 200) {
+          attempts.add('$url → HTTP ${response.statusCode}');
+          continue;
+        }
+        final bytes = response.bodyBytes;
+        if (bytes.isEmpty) {
+          attempts.add('$url → 空响应');
+          continue;
+        }
+        if (!looksLikeDeb(bytes)) {
+          attempts.add('$url → 不是 deb（多半是代理错误页）');
+          continue;
+        }
+        return bytes;
+      } on TimeoutException {
+        attempts.add('$url → 超时');
+      } catch (error) {
+        attempts.add('$url → $error');
+      }
+    }
+    throw HostDownloadException(attempts);
+  } finally {
+    if (client == null) httpClient.close();
+  }
+}
+
 /// 远端清单 + 内置兜底。
 class HostPackageCatalog {
   const HostPackageCatalog({required this.packages, this.source = 'asset'});
@@ -98,16 +237,19 @@ class HostPackageCatalog {
   final String source;
 
   static const remoteUrl = 'https://raw.githubusercontent.com/hf805864818/Dsh/main/market/host-packages.json';
-  static const remoteMirror =
-      'https://gh-proxy.com/https://raw.githubusercontent.com/hf805864818/Dsh/main/market/host-packages.json';
   static const assetPath = 'assets/helper/host-packages.json';
 
   static Future<HostPackageCatalog> load({http.Client? client}) async {
     final httpClient = client ?? http.Client();
     try {
-      for (final url in const [remoteUrl, remoteMirror]) {
+      final deadline = DateTime.now().add(hostManifestBudget);
+      for (final url in downloadSourceChain(url: remoteUrl)) {
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining <= Duration.zero) break;
         try {
-          final response = await httpClient.get(Uri.parse(url)).timeout(const Duration(seconds: 5));
+          final response = await httpClient
+              .get(Uri.parse(url))
+              .timeout(remaining < hostManifestTimeout ? remaining : hostManifestTimeout);
           if (response.statusCode != 200) continue;
           final catalog = _parse(utf8.decode(response.bodyBytes), source: url);
           if (catalog.packages.isNotEmpty) return catalog;

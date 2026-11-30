@@ -14,13 +14,34 @@ arm64e），只依赖 libSystem。
 ### 方式一：deb（Sileo / Zebra）
 
 在 DSH Go 的「插件 → 插件市场 → DSH Go 全权限 Helper」里点「获取」，选择
-Sileo 安装。deb 已经随 App 内置，不需要联网。
-
-或手动下载：
+Sileo 安装。App 不内置 deb，点「获取」时按下面的顺序下载：
 
 ```text
-https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.3_iphoneos-arm64.deb
+1. 直连  https://github.com/.../dshgo-helper_<版本>_iphoneos-arm64.deb   （15 秒超时）
+2. 直连失败或超时，依次试 GitHub 加速代理（每个 20 秒）：
+   https://ghfast.top/          + 上面的直链
+   https://gh-proxy.com/        + 上面的直链
+   https://gh-proxy.org/        + 上面的直链
+   https://ghproxy.net/         + 上面的直链
+3. 全部失败 → 报错并给「打开发布页」，不会退回任何本地副本
 ```
+
+或手动下载（把版本号换成当前版本）：
+
+```text
+https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.8_iphoneos-arm64.deb
+```
+
+### 发布新版本
+
+1. 改 `hosthelper.c` 和 `build-deb.py` 里的 `VERSION`；
+2. `python3 build-deb.py` 生成 `dshgo-helper_<版本>_iphoneos-arm64.deb`；
+3. 把 deb 传成 release `dshgo-helper-v1` 的资产（同名旧资产直接替换）；
+4. 同步改 `market/host-packages.json` 的 `version` 和 `url`（`app/assets/helper/`
+   下那份是同一文件的副本）。
+
+`tooling/ios/host-helper/check-package.py` 在 CI 里会核对：deb 版本、清单里的
+文件名/版本、有没有人又把 deb 塞回 `app/assets`。
 
 ### 方式二：zip（Filza / NewTerm）
 

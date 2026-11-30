@@ -3,8 +3,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
-import 'package:http/http.dart' as http;
 import 'package:share_plus/share_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -427,18 +425,25 @@ class _HostPackagesSection extends ConsumerWidget {
     final catalog = ref.watch(hostPackagesProvider);
     final packages = catalog.value?.packages ?? const <HostPackage>[];
     if (packages.isEmpty) return const SizedBox.shrink();
+    // 清单来自包内副本时说明五个源都没拉到：卡片照常显示，但要标出来，
+    // 免得用户以为是 release 上的最新版本。
+    final offline = catalog.value?.source == 'asset';
     return Column(
       children: [
-        for (final package in packages) _HostPackageCard(key: ValueKey(package.id), package: package),
+        for (final package in packages)
+          _HostPackageCard(key: ValueKey(package.id), package: package, offline: offline),
       ],
     );
   }
 }
 
 class _HostPackageCard extends StatefulWidget {
-  const _HostPackageCard({super.key, required this.package});
+  const _HostPackageCard({super.key, required this.package, this.offline = false});
 
   final HostPackage package;
+
+  /// 清单来自包内副本（远端五个源都没拉到）。
+  final bool offline;
 
   @override
   State<_HostPackageCard> createState() => _HostPackageCardState();
@@ -450,6 +455,9 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
   bool _busy = false;
   bool _waiting = false;
   Timer? _watcher;
+
+  /// 正在试的下载源，形如 `ghfast.top（2/5）`；直连失败时用户能看到它在换源。
+  String? _source;
 
   @override
   void initState() {
@@ -487,35 +495,24 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
     });
   }
 
-  /// 远程优先（直连 → 镜像），全失败才用内置 asset 兜底。
-  Future<Uint8List> _download() async {
-    final urls = [widget.package.url, ...widget.package.mirrors].where((url) => url.isNotEmpty);
-    Object? lastError;
-    for (final url in urls) {
-      try {
-        final response = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 60));
-        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) return response.bodyBytes;
-        lastError = 'HTTP ${response.statusCode}';
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    try {
-      final data = await rootBundle.load(_fallbackAsset);
-      return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-    } catch (_) {
-      throw StateError('下载失败：$lastError');
-    }
-  }
-
-  static const _fallbackAsset = 'assets/helper/dshgo-helper.deb';
+  /// 直链优先，连不上 / 超时才换加速代理（顺序见 [githubProxyPrefixes]）。
+  /// 不内置 deb：版本永远以 release 上的那一份为准。
+  Future<Uint8List> _download() => fetchHostPackage(
+    widget.package,
+    onAttempt: (index, total, url) {
+      if (!mounted) return;
+      final host = Uri.tryParse(url)?.host ?? url;
+      setState(() => _source = '$host（$index/$total）');
+    },
+  );
 
   Future<void> _get() async {
     if (_busy || _waiting || _state.status == HostPackageStatus.installed) return;
     setState(() => _busy = true);
     try {
       final bytes = await _download();
-      final file = File('${Directory.systemTemp.path}/${widget.package.id}.deb');
+      // 文件名带版本：Sileo 按文件名缓存，同名会让它拿旧包当新包。
+      final file = File('${Directory.systemTemp.path}/${widget.package.id}_${widget.package.version}.deb');
       await file.writeAsBytes(bytes, flush: true);
       if (!mounted) return;
       await SharePlus.instance.share(
@@ -529,13 +526,25 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
       setState(() {
         _busy = false;
         _waiting = true;
+        _source = null;
       });
       unawaited(_pollUntilInstalled());
     } catch (error) {
       if (!mounted) return;
-      setState(() => _busy = false);
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        SnackBar(content: Text('下载失败：$error')),
+      setState(() {
+        _busy = false;
+        _source = null;
+      });
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text('$error'),
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: '打开发布页',
+            onPressed: () => unawaited(launchUrl(Uri.parse(widget.package.url), mode: LaunchMode.externalApplication)),
+          ),
+        ),
       );
     }
   }
@@ -605,7 +614,7 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
       HostPackageStatus.installed => '${package.subtitle} · 版本 ${_state.installedVersion}',
       HostPackageStatus.outdated => '${package.subtitle} · 已装 ${_state.installedVersion}，最新 ${package.version}',
       HostPackageStatus.orphaned => '${package.subtitle} · 包已卸载，进程残留，建议重启手机',
-      _ => package.subtitle,
+      _ => _busy && _source != null ? '正在从 $_source 下载' : package.subtitle,
     };
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -624,6 +633,7 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
             children: [
               for (final badge in package.badges)
                 PluginBadge(badge.label, tone: _badgeTone(badge.tone)),
+              if (offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
               if (installed) const PluginBadge('已安装', tone: PluginBadgeTone.official),
               if (outdated) const PluginBadge('可更新', tone: PluginBadgeTone.warning),
               if (orphaned) const PluginBadge('残留进程', tone: PluginBadgeTone.danger),

@@ -1,14 +1,23 @@
 #!/usr/bin/env python3
-"""Verify the root helper package shipped as an App asset matches its source.
+"""Verify the root helper .deb and the manifest that ships it.
 
-Runs on the Ubuntu build job; needs no clang, ldid or Apple SDK. It catches the
-drift that matters for the IPA: a rebuilt source with a stale committed deb, a
-deb whose data path RootHidePatcher would rewrite to /rootfs, or a postinst
-that writes /rootfs into the LaunchDaemon.
+The App no longer carries a copy of the .deb: the market card downloads it
+from the GitHub release (direct first, then the proxy prefixes). So the checks
+are:
+
+* the deb next to this script matches the source version and is laid out the
+  way RootHide expects;
+* market/host-packages.json points at that exact file name / version, and its
+  bundled copy is byte-identical;
+* no bundled .deb creeps back into app/assets, and the four proxy prefixes are
+  still in host_packages.dart.
+
+Runs on the Ubuntu build job; needs no clang, ldid or Apple SDK.
 """
 import gzip
 import hashlib
 import io
+import json
 import os
 import re
 import sys
@@ -16,11 +25,21 @@ import tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-APP_ASSET = os.path.join(REPO, "app", "assets", "helper", "dshgo-helper.deb")
-MARKET = os.path.join(REPO, "app", "lib", "ui", "plugins", "market_tab.dart")
+MANIFEST = os.path.join(REPO, "market", "host-packages.json")
+MANIFEST_ASSET = os.path.join(REPO, "app", "assets", "helper", "host-packages.json")
+BUNDLED_DEB = os.path.join(REPO, "app", "assets", "helper", "dshgo-helper.deb")
+HOST_PACKAGES = os.path.join(REPO, "app", "lib", "state", "host_packages.dart")
+MARKET_TAB = os.path.join(REPO, "app", "lib", "ui", "plugins", "market_tab.dart")
 BUILD = os.path.join(HERE, "build-deb.py")
 SOURCE = os.path.join(HERE, "hosthelper.c")
 POSTINST = os.path.join(HERE, "postinst.sh")
+
+PROXIES = [
+    "https://ghfast.top/",
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+    "https://ghproxy.net/",
+]
 
 PROBLEMS = []
 
@@ -74,11 +93,52 @@ def tar_entries(blob, label):
             yield member, payload
 
 
+def check_manifest(version):
+    file_name = f"dshgo-helper_{version}_iphoneos-arm64.deb"
+    try:
+        manifest = json.loads(read_text(MANIFEST))
+    except Exception as error:  # noqa: BLE001 - report and keep going
+        fail(f"manifest unreadable: {error}")
+        return
+    packages = manifest.get("packages") or []
+    helper = next((item for item in packages if item.get("package") == "com.dshgo.hosthelper"), None)
+    if helper is None:
+        fail("manifest has no com.dshgo.hosthelper entry")
+        return
+    if helper.get("version") != version:
+        fail(f"manifest version {helper.get('version')} != deb version {version}")
+    url = helper.get("url") or ""
+    if not url.endswith("/" + file_name):
+        fail(f"manifest url does not point at {file_name}: {url}")
+    if not url.startswith("https://github.com/"):
+        fail(f"manifest url is not a GitHub release url: {url}")
+    if helper.get("mirrors"):
+        fail("manifest hardcodes mirrors; proxies are built from the url at runtime")
+    try:
+        if open(MANIFEST, "rb").read() != open(MANIFEST_ASSET, "rb").read():
+            fail("app/assets/helper/host-packages.json differs from market/host-packages.json")
+    except OSError as error:
+        fail(f"bundled manifest unreadable: {error}")
+
+
+def check_no_bundle():
+    if os.path.isfile(BUNDLED_DEB):
+        fail("app/assets still contains a bundled .deb; the market must download it from the release")
+    text = read_text(HOST_PACKAGES)
+    if "dshgo-helper.deb" in text:
+        fail("host_packages.dart still references a bundled deb")
+    for proxy in PROXIES:
+        if proxy not in text:
+            fail(f"host_packages.dart is missing proxy {proxy}")
+    market_text = read_text(MARKET_TAB)
+    if "rootBundle" in market_text:
+        fail("market_tab.dart still falls back to a bundled asset")
+
+
 def main():
     build_text = read_text(BUILD)
     source_text = read_text(SOURCE)
     postinst_text = read_text(POSTINST)
-    market_text = read_text(MARKET)
 
     build_version = version_from(r'^VERSION\s*=\s*"([^"]+)"', build_text, "build-deb.py")
     source_version = version_from(r'^#define\s+VERSION\s+"([^"]+)"', source_text, "hosthelper.c")
@@ -89,18 +149,15 @@ def main():
         return report()
 
     tool_deb = os.path.join(HERE, f"dshgo-helper_{version}_iphoneos-arm64.deb")
-    for path, label in ((APP_ASSET, "app asset"), (tool_deb, "tool deb")):
-        if not os.path.isfile(path):
-            fail(f"{label} missing: {path}")
+    if not os.path.isfile(tool_deb):
+        fail(f"tool deb missing: {tool_deb}")
+    check_no_bundle()
+    check_manifest(version)
     if PROBLEMS:
         return report()
 
-    asset = open(APP_ASSET, "rb").read()
     tool = open(tool_deb, "rb").read()
-    asset_sha = hashlib.sha256(asset).hexdigest()
     tool_sha = hashlib.sha256(tool).hexdigest()
-    if asset_sha != tool_sha:
-        fail(f"asset drift: app={asset_sha} tool={tool_sha}")
 
     control_blob = data_blob = None
     for name, blob in ar_members(tool):
@@ -152,13 +209,11 @@ def main():
     if "user/501" not in postinst_text:
         fail("postinst does not bootstrap user/501")
 
-    if f"dshgo-helper_{version}_iphoneos-arm64.deb" not in market_text:
-        fail("market_tab.dart fallback URL does not point at this version")
-
     if not PROBLEMS:
         print(f"helper package ok: version {version}")
-        print(f"  asset sha256 {asset_sha}")
+        print(f"  deb sha256 {tool_sha}")
         print(f"  deb data {expected}")
+        print("  market: direct url + proxies " + ", ".join(p.strip("/") for p in PROXIES))
     return report()
 
 
