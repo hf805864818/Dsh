@@ -319,7 +319,10 @@ Future<void> main() async {
   // First, so that silence later can't be mistaken for Dart never having run.
   await _report('main', {});
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const SizedBox.shrink());
+  // A painted box, not a zero-size empty tree: Impeller's simulator rasterizer
+  // has crashed in LayerStateStack::set_preroll_delegate on an empty layer tree.
+  // The check needs a live engine, not any particular UI.
+  runApp(const ColoredBox(color: Color(0xFF000000)));
   try {
     await _check();
     await _report('done', {});
