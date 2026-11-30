@@ -663,7 +663,7 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
             children: [
               for (final badge in package.badges)
                 PluginBadge(badge.label, tone: _badgeTone(badge.tone)),
-              if (offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
+              if (widget.offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
               if (installed) const PluginBadge('已安装', tone: PluginBadgeTone.official),
               if (outdated) const PluginBadge('可更新', tone: PluginBadgeTone.warning),
               if (orphaned) const PluginBadge('残留进程', tone: PluginBadgeTone.danger),

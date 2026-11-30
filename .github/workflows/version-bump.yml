@@ -20,8 +20,10 @@ on:
 permissions:
   contents: write
 
+# Serialized with Publish helper deb: both push a bot commit to main, and two
+# concurrent pushes make the second one fail with "fetch first".
 concurrency:
-  group: version-bump
+  group: main-writes
   cancel-in-progress: false
 
 jobs:
@@ -47,4 +49,11 @@ jobs:
             exit 0
           fi
           git commit -m "chore(version): $version"
-          git push
+          for attempt in 1 2 3; do
+            if git push; then exit 0; fi
+            echo "push rejected, rebasing on origin/main (attempt $attempt)"
+            git fetch origin main
+            git rebase origin/main
+            sleep 5
+          done
+          exit 1
