@@ -265,7 +265,13 @@ Future<PickedAttachments> _readAttachmentFiles(
       continue;
     }
     if (length != null && length > maxInMemoryAttachmentBytes && file.path != null) {
-      final prefix = await _readPrefix(file.path!);
+      final Uint8List prefix;
+      try {
+        prefix = await _readPrefix(file.path!);
+      } on Exception {
+        problem ??= appL10n.stateShareReadFailed(file.name);
+        continue;
+      }
       final mediaType = inlineImageType(prefix);
       if (mediaType != null) {
         // An image still rides inline: DSH has its own, much smaller limit.
