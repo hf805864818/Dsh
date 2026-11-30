@@ -247,7 +247,16 @@ class HostPackageCatalog {
   static const remoteUrl = 'https://raw.githubusercontent.com/hf805864818/Dsh/main/market/host-packages.json';
   static const assetPath = 'assets/helper/host-packages.json';
 
+  /// `flutter test` defines FLUTTER_TEST. Widget tests must not reach the
+  /// network: their fake clock ends while the manifest timeout is still
+  /// pending, which fails the test with "Pending timers".
+  static const _testMode = bool.fromEnvironment('FLUTTER_TEST');
+
   static Future<HostPackageCatalog> load({http.Client? client}) async {
+    if (_testMode) {
+      final asset = await rootBundle.loadString(assetPath);
+      return _parse(asset, source: 'asset');
+    }
     final httpClient = client ?? http.Client();
     try {
       final deadline = DateTime.now().add(hostManifestBudget);
@@ -403,7 +412,8 @@ Future<String?> probeHelperVersion({String host = '127.0.0.1', int port = 47921}
   Socket? socket;
   try {
     socket = await Socket.connect(host, port, timeout: const Duration(milliseconds: 500));
-    socket.write(jsonEncode({'op': 'ping', 'token': token ?? ''}) + '\n');
+    final request = jsonEncode({'op': 'ping', 'token': token ?? ''});
+    socket.write('$request\n');
     final line = await socket
         .cast<List<int>>()
         .transform(utf8.decoder)

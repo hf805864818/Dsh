@@ -189,11 +189,14 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(child: searchField),
-        const SliverToBoxAdapter(child: _HostPackagesSection()),
         ...section(MarketSection.official, l10n.marketSectionOfficial),
         ...section(MarketSection.adapted, l10n.marketSectionAdapted),
         SliverToBoxAdapter(child: _SectionTitle(l10n.marketSectionAll)),
         ...body,
+        // 系统组件 go after the market list: a card at the top pushed the
+        // 全部 section below the fold on phone-sized screens. The 已安装 tab
+        // still surfaces them first (InstalledHostPackagesCard).
+        const SliverToBoxAdapter(child: _HostPackagesSection()),
         const SliverToBoxAdapter(child: _SubmitPlugin()),
       ],
     );
@@ -553,6 +556,9 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
         SnackBar(
           content: Text('$error'),
           duration: const Duration(seconds: 8),
+          // Dismiss on its own: a notice with an action otherwise stays until
+          // the action is used (see test/common/brief_notice_test.dart).
+          persist: false,
           action: SnackBarAction(
             label: '打开发布页',
             onPressed: () => unawaited(launchUrl(Uri.parse(widget.package.url), mode: LaunchMode.externalApplication)),
@@ -657,17 +663,21 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
           leadingWidth: 40,
           title: package.label,
           titleStyle: pluginRowTitle(context),
-          badge: Wrap(
-            spacing: 4,
-            runSpacing: 4,
-            children: [
-              for (final badge in package.badges)
-                PluginBadge(badge.label, tone: _badgeTone(badge.tone)),
-              if (widget.offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
-              if (installed) const PluginBadge('已安装', tone: PluginBadgeTone.official),
-              if (outdated) const PluginBadge('可更新', tone: PluginBadgeTone.warning),
-              if (orphaned) const PluginBadge('残留进程', tone: PluginBadgeTone.danger),
-            ],
+          // Flexible so three badges wrap instead of overflowing the row at
+          // 360dp with 1.3× text (the golden test checks exactly that).
+          badge: Flexible(
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                for (final badge in package.badges)
+                  PluginBadge(badge.label, tone: _badgeTone(badge.tone)),
+                if (widget.offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
+                if (installed) const PluginBadge('已安装', tone: PluginBadgeTone.official),
+                if (outdated) const PluginBadge('可更新', tone: PluginBadgeTone.warning),
+                if (orphaned) const PluginBadge('残留进程', tone: PluginBadgeTone.danger),
+              ],
+            ),
           ),
           subtitle: subtitle,
           subtitleMaxLines: 2,
