@@ -91,4 +91,11 @@ jobs:
             exit 1
           fi
           git commit -m "test(goldens): regenerate after the UI change"
-          git push
+          for attempt in 1 2 3; do
+            if git push; then exit 0; fi
+            echo "push rejected, rebasing on origin/main (attempt $attempt)"
+            git fetch origin main
+            git rebase origin/main
+            sleep 5
+          done
+          exit 1
