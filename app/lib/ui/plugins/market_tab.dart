@@ -420,6 +420,7 @@ class MarketCard extends ConsumerWidget {
 
 
 /// 系统组件：清单里的 .deb（root helper 等），下载后交给 Sileo/Filza 安装。
+/// 清单条目也可以声明 type: dsh（npm 插件）或 link（只打开网页）。
 /// 卡片状态来自三处证据：dpkg 说装没装、回环进程说跑没跑、清单给最新版本。
 /// 只看「进程还活着」会把「已卸载但 daemon 残留」误判成已安装，这里不再这么做。
 ///
