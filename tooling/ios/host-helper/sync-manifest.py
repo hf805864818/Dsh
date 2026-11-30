@@ -38,16 +38,21 @@ def version():
 def sync(path, current):
     with open(path, "r", encoding="utf-8") as handle:
         text = handle.read()
-    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    replacements = (
+    updated = text
+    for pattern, replacement in (
         (r'("version":\s*")[^"]+(")', rf"\g<1>{current}\g<2>"),
         (r'("url":\s*")[^"]+(")', rf"\g<1>{URL.format(version=current)}\g<2>"),
-        (r'("updatedAt":\s*")[^"]+(")', rf"\g<1>{stamp}\g<2>"),
-    )
-    for pattern, replacement in replacements:
-        text = re.sub(pattern, replacement, text, count=1)
+    ):
+        updated = re.sub(pattern, replacement, updated, count=1)
+    if updated == text:
+        # Nothing to point at: leave updatedAt alone, or every run makes a
+        # no-op commit.
+        print(f"{os.path.relpath(path, REPO)} already {current}")
+        return
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    updated = re.sub(r'("updatedAt":\s*")[^"]+(")', rf"\g<1>{stamp}\g<2>", updated, count=1)
     with open(path, "w", encoding="utf-8") as handle:
-        handle.write(text)
+        handle.write(updated)
     print(f"{os.path.relpath(path, REPO)} -> {current}")
 
 
