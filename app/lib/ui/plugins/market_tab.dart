@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/host_packages.dart';
 import '../../state/plugins_state.dart';
 import '../common/app_sheet.dart' show groupTitleStyle;
 import '../common/capsule_chip.dart';
@@ -190,7 +191,7 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(child: searchField),
-        const SliverToBoxAdapter(child: _HelperAccessCard()),
+        const SliverToBoxAdapter(child: _HostPackagesSection()),
         ...section(MarketSection.official, l10n.marketSectionOfficial),
         ...section(MarketSection.adapted, l10n.marketSectionAdapted),
         SliverToBoxAdapter(child: _SectionTitle(l10n.marketSectionAll)),
@@ -415,23 +416,37 @@ class MarketCard extends ConsumerWidget {
 }
 
 
-/// Built-in full-access helper entry. The root daemon is not an npm market
-/// package: this card downloads the deb, opens the system share sheet so Sileo
-/// or Filza can install it, and then watches for the helper socket.
-class _HelperAccessCard extends StatefulWidget {
-  const _HelperAccessCard();
+/// 系统组件：清单里的 .deb（root helper 等），下载后交给 Sileo/Filza 安装。
+/// 卡片状态来自三处证据：dpkg 说装没装、回环进程说跑没跑、清单给最新版本。
+/// 只看「进程还活着」会把「已卸载但 daemon 残留」误判成已安装，这里不再这么做。
+class _HostPackagesSection extends ConsumerWidget {
+  const _HostPackagesSection();
 
   @override
-  State<_HelperAccessCard> createState() => _HelperAccessCardState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final catalog = ref.watch(hostPackagesProvider);
+    final packages = catalog.value?.packages ?? const <HostPackage>[];
+    if (packages.isEmpty) return const SizedBox.shrink();
+    return Column(
+      children: [
+        for (final package in packages) _HostPackageCard(key: ValueKey(package.id), package: package),
+      ],
+    );
+  }
 }
 
-class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindingObserver {
-  /// Shipped inside the IPA, so "获取" works with no network and no release
-  /// upload. The URL is only a fallback for builds that dropped the asset.
-  static const _debAsset = 'assets/helper/dshgo-helper.deb';
-  static const _debUrl =
-      'https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.8_iphoneos-arm64.deb';
-  bool _installed = false;
+class _HostPackageCard extends StatefulWidget {
+  const _HostPackageCard({super.key, required this.package});
+
+  final HostPackage package;
+
+  @override
+  State<_HostPackageCard> createState() => _HostPackageCardState();
+}
+
+class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingObserver {
+  HostPackageState _state = const HostPackageState();
+  final DpkgStatusReader _dpkg = DpkgStatusReader();
   bool _busy = false;
   bool _waiting = false;
   Timer? _watcher;
@@ -441,11 +456,8 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
-    // Sileo can finish installing while this page is already open, and a
-    // resume event is not guaranteed. Poll until the socket appears.
-    _watcher = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (!_installed) unawaited(_refresh());
-    });
+    // Sileo 可能在本页已经打开时装完，也可能在别处卸载；两种情况都要能反映到卡片上。
+    _watcher = Timer.periodic(const Duration(seconds: 2), (_) => unawaited(_refresh()));
   }
 
   @override
@@ -460,71 +472,57 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
     if (state == AppLifecycleState.resumed) unawaited(_refresh());
   }
 
-  Future<bool> _socketExists() async {
-    // RootHide maps "/" to the bootstrap; the helper publishes short
-    // rendezvous sockets at the vroot-visible /var/run and /tmp. Those exist
-    // only while the daemon runs.
-    for (final path in const ['/var/run/dshgo-helper.sock', '/tmp/dshgo-helper.sock']) {
-      if (await File(path).exists()) return true;
-    }
-    // The App sandbox answers EPERM for Unix sockets outside the container on
-    // this platform, so the daemon also listens on loopback. A refused TCP
-    // connect means "not running", which is the same answer as a missing file.
-    try {
-      final socket = await Socket.connect(
-        '127.0.0.1',
-        47921,
-        timeout: const Duration(milliseconds: 400),
-      );
-      socket.destroy();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
   Future<void> _refresh() async {
-    final installed = await _socketExists();
+    final installed = await _dpkg.read();
+    final running = await probeHelperVersion(host: widget.package.host, port: widget.package.port);
     if (!mounted) return;
-    if (installed) {
-      _watcher?.cancel();
-      _watcher = null;
-    }
-    if (installed != _installed || (installed && _waiting)) {
-      setState(() {
-        _installed = installed;
-        if (installed) _waiting = false;
-      });
-    }
+    final next = resolveHostPackageState(widget.package, installed: installed, runningVersion: running);
+    final changed = next.status != _state.status ||
+        next.installedVersion != _state.installedVersion ||
+        next.runningVersion != _state.runningVersion;
+    if (!changed) return;
+    setState(() {
+      _state = next;
+      if (next.isInstalled) _waiting = false;
+    });
   }
 
-  Future<Uint8List> _helperDeb() async {
+  /// 远程优先（直连 → 镜像），全失败才用内置 asset 兜底。
+  Future<Uint8List> _download() async {
+    final urls = [widget.package.url, ...widget.package.mirrors].where((url) => url.isNotEmpty);
+    Object? lastError;
+    for (final url in urls) {
+      try {
+        final response = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 60));
+        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) return response.bodyBytes;
+        lastError = 'HTTP ${response.statusCode}';
+      } catch (error) {
+        lastError = error;
+      }
+    }
     try {
-      final data = await rootBundle.load(_debAsset);
+      final data = await rootBundle.load(_fallbackAsset);
       return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
     } catch (_) {
-      // Asset missing from this build: fall back to the release download.
-      final response = await http.get(Uri.parse(_debUrl));
-      if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
-      return response.bodyBytes;
+      throw StateError('下载失败：$lastError');
     }
   }
 
+  static const _fallbackAsset = 'assets/helper/dshgo-helper.deb';
+
   Future<void> _get() async {
-    if (_busy || _installed || _waiting) return;
+    if (_busy || _waiting || _state.status == HostPackageStatus.installed) return;
     setState(() => _busy = true);
     try {
-      final bytes = await _helperDeb();
-      final file = File('${Directory.systemTemp.path}/dshgo-helper.deb');
+      final bytes = await _download();
+      final file = File('${Directory.systemTemp.path}/${widget.package.id}.deb');
       await file.writeAsBytes(bytes, flush: true);
       if (!mounted) return;
       await SharePlus.instance.share(
         ShareParams(
-          // No mimeType: the sheet then resolves the .deb uniform type
-          // identifier that Sileo/Filza register, instead of a MIME string
-          // iOS does not know and silently downgrades to public.data.
+          // 不写 mimeType：分享面板才会解析 .deb 的 UTI，交给 Sileo/Filza。
           files: [XFile(file.path)],
-          text: 'DSH Go 全权限 Helper：用 Sileo 或 Filza 安装。',
+          text: '${widget.package.label}：用 Sileo 或 Filza 安装。',
         ),
       );
       if (!mounted) return;
@@ -532,7 +530,7 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
         _busy = false;
         _waiting = true;
       });
-      unawaited(_pollInstalled());
+      unawaited(_pollUntilInstalled());
     } catch (error) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -542,25 +540,27 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
     }
   }
 
-  Future<void> _pollInstalled() async {
-    // RootHidePatcher converts the arm64 binary to arm64e during the Sileo
-    // install; that can take 2-3 minutes. Keep waiting for ten.
+  Future<void> _pollUntilInstalled() async {
+    // RootHide 转换 arm64→arm64e 可能 2-3 分钟；以 dpkg 版本为准，最多等 10 分钟。
     for (var i = 0; i < 600; i += 1) {
-      if (await _socketExists()) {
-        if (mounted) {
-          setState(() {
-            _installed = true;
-            _waiting = false;
-          });
-        }
-        return;
-      }
       await Future<void>.delayed(const Duration(seconds: 1));
+      if (!mounted) return;
+      await _refresh();
+      if (_state.isInstalled) return;
     }
     if (mounted) setState(() => _waiting = false);
   }
 
+  String get _statusLine => switch (_state.status) {
+    HostPackageStatus.installed => '已安装 ${_state.installedVersion}',
+    HostPackageStatus.outdated => '已装 ${_state.installedVersion}，最新 ${widget.package.version}',
+    HostPackageStatus.orphaned => '包已卸载，但 helper 进程还在跑（${_state.runningVersion}）',
+    HostPackageStatus.notInstalled => '未安装',
+    HostPackageStatus.unknown => '正在检查',
+  };
+
   void _guide() {
+    final package = widget.package;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -571,14 +571,18 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('安装 DSH Go 全权限 Helper', style: Theme.of(context).textTheme.titleLarge),
+              Text(package.label, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 6),
+              Text(_statusLine, style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 12),
-              const Text('1. 点“获取”，deb 已随 App 内置，直接弹出分享面板。'),
-              const Text('2. 在分享面板里选择 Sileo 或 Filza。'),
-              const Text('3. RootHide 转换 arm64→arm64e 可能要 2-3 分钟，卡片会显示“安装中”并持续检查。'),
+              for (var i = 0; i < package.guide.length; i += 1)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text('${i + 1}. ${package.guide[i]}'),
+                ),
               const SizedBox(height: 10),
               Text(
-                'root helper 是独立的 LaunchDaemon，必须由 Sileo/Filza 安装一次；普通插件不能静默写 /Library/LaunchDaemons。',
+                'root 包是独立的 LaunchDaemon，必须由 Sileo/Filza 安装一次；App 不能静默写 /Library/LaunchDaemons。',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
@@ -590,11 +594,19 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
 
   @override
   Widget build(BuildContext context) {
-    final label = _installed
+    final package = widget.package;
+    final installed = _state.status == HostPackageStatus.installed;
+    final outdated = _state.status == HostPackageStatus.outdated;
+    final orphaned = _state.status == HostPackageStatus.orphaned;
+    final label = installed
         ? '已安装'
-        : (_busy
-            ? '下载中'
-            : (_waiting ? '安装中' : '获取'));
+        : (_busy ? '下载中' : (_waiting ? '安装中' : (outdated ? '更新' : '获取')));
+    final subtitle = switch (_state.status) {
+      HostPackageStatus.installed => '${package.subtitle} · 版本 ${_state.installedVersion}',
+      HostPackageStatus.outdated => '${package.subtitle} · 已装 ${_state.installedVersion}，最新 ${package.version}',
+      HostPackageStatus.orphaned => '${package.subtitle} · 包已卸载，进程残留，建议重启手机',
+      _ => package.subtitle,
+    };
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Material(
@@ -602,34 +614,43 @@ class _HelperAccessCardState extends State<_HelperAccessCard> with WidgetsBindin
         clipBehavior: Clip.antiAlias,
         shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusLg),
         child: ListPageRow(
-          leading: const PluginAvatar(name: 'dshgo-helper', title: '权', size: 40),
+          leading: PluginAvatar(name: package.id, title: package.title, size: 40),
           leadingWidth: 40,
-          title: 'DSH Go 全权限 Helper',
+          title: package.label,
           titleStyle: pluginRowTitle(context),
           badge: Wrap(
             spacing: 4,
             runSpacing: 4,
             children: [
-              const PluginBadge('越狱', tone: PluginBadgeTone.danger),
-              const PluginBadge('高风险', tone: PluginBadgeTone.warning),
-              if (_installed) const PluginBadge('已安装', tone: PluginBadgeTone.official),
+              for (final badge in package.badges)
+                PluginBadge(badge.label, tone: _badgeTone(badge.tone)),
+              if (installed) const PluginBadge('已安装', tone: PluginBadgeTone.official),
+              if (outdated) const PluginBadge('可更新', tone: PluginBadgeTone.warning),
+              if (orphaned) const PluginBadge('残留进程', tone: PluginBadgeTone.danger),
             ],
           ),
-          subtitle: '独立 root helper · Unix socket · 一次安装',
+          subtitle: subtitle,
           subtitleMaxLines: 2,
           trailing: _HelperButton(
             label: label,
             busy: _busy,
-            installed: _installed,
-            onPressed: (_busy || _installed || _waiting) ? null : _get,
+            installed: installed,
+            onPressed: (installed || _busy || _waiting) ? null : _get,
           ),
           onTap: _guide,
         ),
       ),
     );
   }
-}
 
+  static PluginBadgeTone _badgeTone(String tone) => switch (tone) {
+    'danger' => PluginBadgeTone.danger,
+    'warning' => PluginBadgeTone.warning,
+    'official' => PluginBadgeTone.official,
+    'featured' => PluginBadgeTone.featured,
+    _ => PluginBadgeTone.neutral,
+  };
+}
 
 /// The helper card's action button, styled exactly like [PluginInstallButton]
 /// so the built-in section and the market rows read as one list.

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
 import '../../plugins/native/native_state.dart';
+import '../../state/host_packages.dart';
 import '../../state/plugins_state.dart';
 import '../common/feature_tile.dart';
 import '../common/list_page_row.dart';
@@ -122,6 +123,7 @@ class _InstalledPluginsSliverState extends ConsumerState<InstalledPluginsSliver>
             onClear: () => setState(_search.clear),
           ),
         ),
+        InstalledHostPackagesCard(onBrowse: widget.onBrowse),
         if (terms.isNotEmpty && installed.isEmpty && official.isEmpty && pending.isEmpty)
           FeatureMessage(icon: AppIcons.noResults, title: readListHeading(l10n.pluginsNoMatchingPlugins, view.status)),
         if (terms.isEmpty && installed.isEmpty && pending.isEmpty)
@@ -325,6 +327,89 @@ class _Footnote extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
       child: Text(text, style: theme.textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary)),
+    );
+  }
+}
+
+
+/// 「已安装」页里的系统组件：dpkg 里真的装了的 .deb 包（root helper 等）。
+/// 没装的包不在这里显示，避免和市场页重复。
+class InstalledHostPackagesCard extends ConsumerStatefulWidget {
+  const InstalledHostPackagesCard({super.key, required this.onBrowse});
+
+  /// 切到市场页（那里能更新/重装）。
+  final VoidCallback onBrowse;
+
+  @override
+  ConsumerState<InstalledHostPackagesCard> createState() => _InstalledHostPackagesCardState();
+}
+
+class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackagesCard> {
+  final Map<String, HostPackageState> _states = <String, HostPackageState>{};
+  final DpkgStatusReader _dpkg = DpkgStatusReader();
+  Timer? _watcher;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refresh());
+    _watcher = Timer.periodic(const Duration(seconds: 3), (_) => unawaited(_refresh()));
+  }
+
+  @override
+  void dispose() {
+    _watcher?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    final catalog = ref.read(hostPackagesProvider).value;
+    if (catalog == null) return;
+    final installed = await _dpkg.read();
+    final next = <String, HostPackageState>{};
+    for (final package in catalog.packages) {
+      final running = (installed?.containsKey(package.package) ?? false)
+          ? await probeHelperVersion(host: package.host, port: package.port)
+          : null;
+      next[package.id] = resolveHostPackageState(package, installed: installed, runningVersion: running);
+    }
+    if (!mounted) return;
+    setState(() {
+      _states
+        ..clear()
+        ..addAll(next);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final catalog = ref.watch(hostPackagesProvider).value;
+    final shown = <(HostPackage, HostPackageState)>[
+      for (final package in catalog?.packages ?? const <HostPackage>[])
+        if (_states[package.id]?.isInstalled ?? false) (package, _states[package.id]!),
+    ];
+    if (shown.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ListPageCard(
+        title: '系统组件',
+        children: [
+          for (final (package, state) in shown)
+            ListPageRow(
+              leading: PluginAvatar(name: package.id, title: package.title, size: 40),
+              leadingWidth: 40,
+              title: package.label,
+              titleStyle: pluginRowTitle(context),
+              subtitle: state.status == HostPackageStatus.outdated
+                  ? '版本 ${state.installedVersion} · 可更新到 ${package.version}'
+                  : '版本 ${state.installedVersion}',
+              trailing: state.status == HostPackageStatus.outdated
+                  ? const PluginBadge('可更新', tone: PluginBadgeTone.warning)
+                  : const PluginBadge('已安装', tone: PluginBadgeTone.official),
+              onTap: widget.onBrowse,
+            ),
+        ],
+      ),
     );
   }
 }
