@@ -1,0 +1,72 @@
+# Publishes the root helper .deb to the dshgo-helper-v1 release and points the
+# market manifest at it.
+#
+# The App no longer bundles the deb: 「获取」 downloads the release asset through
+# 直链 → ghfast.top → gh-proxy.com → gh-proxy.org → ghproxy.net. A stale asset
+# or a stale manifest is therefore a broken install button, and this workflow
+# makes both follow tooling/ios/host-helper/build-deb.py automatically.
+name: Publish helper deb
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tooling/ios/host-helper/**'
+      - '.github/workflows/publish-helper-deb.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-helper-deb
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: true
+
+      - name: Read the helper version
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import re,pathlib;print(re.search(r"^VERSION\s*=\s*\"([^\"]+)\"", pathlib.Path("tooling/ios/host-helper/build-deb.py").read_text(), re.M).group(1))')"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Point the manifest at this deb
+        run: python3 -B tooling/ios/host-helper/sync-manifest.py
+
+      - name: Check the package
+        run: python3 -B tooling/ios/host-helper/check-package.py
+
+      - name: Upload the deb
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          deb="tooling/ios/host-helper/dshgo-helper_${{ steps.version.outputs.version }}_iphoneos-arm64.deb"
+          test -f "$deb"
+          if ! gh release view dshgo-helper-v1 >/dev/null 2>&1; then
+            gh release create dshgo-helper-v1 \
+              --title "DSH Go Helper" \
+              --notes "DSH Go 全权限 Helper 的 .deb。App 在「插件 → 插件市场」里从直链或加速代理下载。"
+          fi
+          gh release upload dshgo-helper-v1 "$deb" --clobber
+
+      - name: Commit the manifest
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- market/host-packages.json app/assets/helper/host-packages.json; then
+            echo "manifest already current"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- market/host-packages.json app/assets/helper/host-packages.json
+          git commit -m "chore(helper): publish ${{ steps.version.outputs.version }}"
+          git push

@@ -36,9 +36,18 @@ https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helpe
 
 1. 改 `hosthelper.c` 和 `build-deb.py` 里的 `VERSION`；
 2. `python3 build-deb.py` 生成 `dshgo-helper_<版本>_iphoneos-arm64.deb`；
-3. 把 deb 传成 release `dshgo-helper-v1` 的资产（同名旧资产直接替换）；
-4. 同步改 `market/host-packages.json` 的 `version` 和 `url`（`app/assets/helper/`
-   下那份是同一文件的副本）。
+3. 提交并推 `main`。
+
+推上去之后 `Publish helper deb` 流水线会自己做完剩下三件事：
+
+```text
+sync-manifest.py     把 market/host-packages.json 的 version / url 指到新 deb
+check-package.py     核对 deb 结构、控制字段、清单版本、没有内置副本
+gh release upload    传到 dshgo-helper-v1（同名旧资产覆盖）
+然后在机器人提交里更新清单（GITHUB_TOKEN 不会触发新构建）
+```
+
+也可以手动重跑：Actions → Publish helper deb → Run workflow。
 
 `tooling/ios/host-helper/check-package.py` 在 CI 里会核对：deb 版本、清单里的
 文件名/版本、有没有人又把 deb 塞回 `app/assets`。

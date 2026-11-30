@@ -175,7 +175,15 @@ class HostDownloadException implements Exception {
   final List<String> attempts;
 
   @override
-  String toString() => attempts.isEmpty ? '下载失败：没有可用的下载地址' : '下载失败：${attempts.join(' | ')}';
+  String toString() => attempts.isEmpty
+      ? '下载失败：没有可用的下载地址'
+      : '下载失败（按顺序试过）：${attempts.join('；')}';
+}
+
+/// SnackBar 只放得下主机名；完整 URL 太吵，也读不出重点。
+String _sourceLabel(String url) {
+  final uri = Uri.tryParse(url);
+  return uri == null || uri.host.isEmpty ? url : uri.host;
 }
 
 /// 每开始试一个源回调一次，UI 用来显示「正在从 ghfast.top 下载（1/5）」。
@@ -202,23 +210,23 @@ Future<Uint8List> fetchHostPackage(
       try {
         final response = await httpClient.get(Uri.parse(url)).timeout(timeout);
         if (response.statusCode != 200) {
-          attempts.add('$url → HTTP ${response.statusCode}');
+          attempts.add('${_sourceLabel(url)} HTTP ${response.statusCode}');
           continue;
         }
         final bytes = response.bodyBytes;
         if (bytes.isEmpty) {
-          attempts.add('$url → 空响应');
+          attempts.add('${_sourceLabel(url)} 空响应');
           continue;
         }
         if (!looksLikeDeb(bytes)) {
-          attempts.add('$url → 不是 deb（多半是代理错误页）');
+          attempts.add('${_sourceLabel(url)} 不是 deb（多半是代理错误页）');
           continue;
         }
         return bytes;
       } on TimeoutException {
-        attempts.add('$url → 超时');
+        attempts.add('${_sourceLabel(url)} 超时');
       } catch (error) {
-        attempts.add('$url → $error');
+        attempts.add('${_sourceLabel(url)} $error');
       }
     }
     throw HostDownloadException(attempts);

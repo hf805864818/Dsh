@@ -344,22 +344,40 @@ class InstalledHostPackagesCard extends ConsumerStatefulWidget {
   ConsumerState<InstalledHostPackagesCard> createState() => _InstalledHostPackagesCardState();
 }
 
-class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackagesCard> {
+class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackagesCard>
+    with WidgetsBindingObserver {
   final Map<String, HostPackageState> _states = <String, HostPackageState>{};
   final DpkgStatusReader _dpkg = DpkgStatusReader();
   Timer? _watcher;
+  bool _paused = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
-    _watcher = Timer.periodic(const Duration(seconds: 3), (_) => unawaited(_refresh()));
+    // 5 秒一次就够：Sileo 装完到卡片更新晚一点比后台空转省电。
+    _watcher = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_tick()));
   }
 
   @override
   void dispose() {
     _watcher?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _paused = state != AppLifecycleState.resumed;
+    if (!_paused) unawaited(_refresh());
+  }
+
+  Future<void> _tick() async {
+    if (_paused || !mounted) return;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+    await _refresh();
   }
 
   Future<void> _refresh() async {
@@ -368,7 +386,8 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
     final installed = await _dpkg.read();
     final next = <String, HostPackageState>{};
     for (final package in catalog.packages) {
-      final running = (installed?.containsKey(package.package) ?? false)
+      // dpkg 读不到时（沙箱、路径不对）也要探活：装好的 helper 不能显示成没装。
+      final running = (installed == null || installed.containsKey(package.package))
           ? await probeHelperVersion(host: package.host, port: package.port)
           : null;
       next[package.id] = resolveHostPackageState(package, installed: installed, runningVersion: running);
@@ -383,7 +402,9 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
 
   @override
   Widget build(BuildContext context) {
-    final catalog = ref.watch(hostPackagesProvider).value;
+    final snapshot = ref.watch(hostPackagesProvider).value;
+    final catalog = snapshot;
+    final offline = snapshot?.source == 'asset';
     final shown = <(HostPackage, HostPackageState)>[
       for (final package in catalog?.packages ?? const <HostPackage>[])
         if (_states[package.id]?.isInstalled ?? false) (package, _states[package.id]!),
@@ -403,9 +424,16 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
               subtitle: state.status == HostPackageStatus.outdated
                   ? '版本 ${state.installedVersion} · 可更新到 ${package.version}'
                   : '版本 ${state.installedVersion}',
-              trailing: state.status == HostPackageStatus.outdated
-                  ? const PluginBadge('可更新', tone: PluginBadgeTone.warning)
-                  : const PluginBadge('已安装', tone: PluginBadgeTone.official),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 4,
+                children: [
+                  if (offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
+                  state.status == HostPackageStatus.outdated
+                      ? const PluginBadge('可更新', tone: PluginBadgeTone.warning)
+                      : const PluginBadge('已安装', tone: PluginBadgeTone.official),
+                ],
+              ),
               onTap: widget.onBrowse,
             ),
         ],

@@ -459,13 +459,24 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
   /// 正在试的下载源，形如 `ghfast.top（2/5）`；直连失败时用户能看到它在换源。
   String? _source;
 
+  /// 页面在后台时不探活：每 5 秒一次 dpkg 读 + TCP 连接，切走了还跑就是白耗电。
+  bool _paused = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
     // Sileo 可能在本页已经打开时装完，也可能在别处卸载；两种情况都要能反映到卡片上。
-    _watcher = Timer.periodic(const Duration(seconds: 2), (_) => unawaited(_refresh()));
+    _watcher = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_tick()));
+  }
+
+  /// 只在页面前台可见时轮询：被 push 盖住（路由不再是 current）或 App 退到后台都跳过。
+  Future<void> _tick() async {
+    if (_paused || !mounted) return;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+    await _refresh();
   }
 
   @override
@@ -477,7 +488,8 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_refresh());
+    _paused = state != AppLifecycleState.resumed;
+    if (!_paused) unawaited(_refresh());
   }
 
   Future<void> _refresh() async {
@@ -513,6 +525,7 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
       final bytes = await _download();
       // 文件名带版本：Sileo 按文件名缓存，同名会让它拿旧包当新包。
       final file = File('${Directory.systemTemp.path}/${widget.package.id}_${widget.package.version}.deb');
+      await _removeStaleDownloads();
       await file.writeAsBytes(bytes, flush: true);
       if (!mounted) return;
       await SharePlus.instance.share(
@@ -546,6 +559,23 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
           ),
         ),
       );
+    }
+  }
+
+  /// 旧版本的 .deb 留在临时目录里没人清，装一次攒一个；写新包前先删掉同 id 的。
+  Future<void> _removeStaleDownloads() async {
+    try {
+      await for (final entity in Directory.systemTemp.list(followLinks: false)) {
+        final name = entity.path.split('/').last;
+        if (!name.startsWith('${widget.package.id}_') || !name.endsWith('.deb')) continue;
+        try {
+          await entity.delete();
+        } catch (_) {
+          // 被 Sileo 占着就下次再删。
+        }
+      }
+    } catch (_) {
+      // 临时目录不可读：不清理也不影响这次安装。
     }
   }
 
