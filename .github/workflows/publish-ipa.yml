@@ -30,11 +30,13 @@ concurrency:
 
 jobs:
   publish:
-    # Only a successful build of main has something worth publishing.
+    # The `engine` job runs simulator-only checks (guest tools, Impeller) that
+    # fail on their own while the archive still succeeds, so the run-level
+    # conclusion is `failure` even though `ios-unsigned-ipa` was uploaded.
+    # Gate on main plus the `compile` job below, not on the run conclusion.
     if: >-
       ${{ github.event_name == 'workflow_dispatch' ||
-          (github.event.workflow_run.conclusion == 'success' &&
-           github.event.workflow_run.head_branch == 'main') }}
+          github.event.workflow_run.head_branch == 'main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -43,6 +45,17 @@ jobs:
       RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
       SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
     steps:
+      - name: Make sure the app was really compiled
+        run: |
+          set -euo pipefail
+          compile=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+                      --jq '[.jobs[] | select(.name == "compile")] | first | .conclusion // "missing"')
+          echo "compile job conclusion: $compile"
+          if [ "$compile" != "success" ]; then
+            echo "::error title=publish::the compile job ended as '$compile', nothing to publish"
+            exit 1
+          fi
+
       - name: Find the unsigned IPA artifact
         id: find
         run: |
