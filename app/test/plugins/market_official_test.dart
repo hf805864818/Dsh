@@ -276,6 +276,10 @@ void main() {
       FutureOr<String?> Function(String name, String version)? npm,
     }) async {
       usePhoneView(tester);
+      // 破小鸭's system-component group sits under the search field now; a
+      // taller viewport keeps all three market section titles built so this
+      // test is about the sections, not about what fits on one phone screen.
+      tester.view.physicalSize = const Size(780, 2600);
       await tester.pumpWidget(
         testApp(
           PluginsScreen(initialTab: tab),

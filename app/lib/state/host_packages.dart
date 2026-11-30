@@ -455,14 +455,17 @@ class HostPackageState {
 /// 三处证据合起来判断：dpkg 说装没装、进程说跑没跑、清单给最新版本。
 ///
 /// [installed] 为 null 表示 dpkg 读不到；这时只能信进程，版本用运行中的版本，
-/// 显示成「已安装（无法确认版本）」，而不是把已装的说成未安装。
+/// 显示成「已安装（无法确认版本）」。dpkg 和进程都拿不到时给 unknown（状态待确认），
+/// 而不是断言「没装」——App 的 vroot 本来就看不到 jbroot 下的 dpkg 库。
 HostPackageState resolveHostPackageState(
   HostPackage package, {
   required Map<String, String>? installed,
   required String? runningVersion,
 }) {
   if (installed == null) {
-    if (runningVersion == null) return const HostPackageState(status: HostPackageStatus.notInstalled);
+    // dpkg 读不到、进程也没探到：不能断言「没装」（App 的 vroot 本来就看不到
+    // jbroot），标成待确认，让卡片说清楚，而不是当作未安装。
+    if (runningVersion == null) return const HostPackageState(status: HostPackageStatus.unknown);
     return HostPackageState(
       status: compareVersions(runningVersion, package.version) < 0
           ? HostPackageStatus.outdated

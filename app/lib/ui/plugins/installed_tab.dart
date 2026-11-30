@@ -400,44 +400,108 @@ class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackage
     });
   }
 
+  /// 已装、包没了但进程还在、以及判不出来的，列在已安装页；其余不在这里重复。
+  List<(HostPackage, HostPackageState)> get _listed {
+    final catalog = ref.watch(hostPackagesProvider).value;
+    final rows = <(HostPackage, HostPackageState)>[];
+    for (final package in catalog?.packages ?? const <HostPackage>[]) {
+      final state = _states[package.id];
+      if (state == null) continue;
+      if (state.isInstalled || state.status == HostPackageStatus.orphaned || state.status == HostPackageStatus.unknown) {
+        rows.add((package, state));
+      }
+    }
+    return rows;
+  }
+
+  String _subtitle(HostPackage package, HostPackageState state) {
+    final version = state.installedVersion ?? state.runningVersion ?? '未知';
+    return switch (state.status) {
+      HostPackageStatus.installed => state.runningVersion == null ? '版本 $version · 未运行' : '版本 $version · 运行中',
+      HostPackageStatus.outdated => '已装 ${state.installedVersion} · 可更新到 ${package.version}',
+      HostPackageStatus.orphaned => '包已卸载，进程残留（${state.runningVersion ?? '版本未知'}）',
+      HostPackageStatus.notInstalled => '未安装',
+      HostPackageStatus.unknown => '状态待确认',
+    };
+  }
+
+  Widget _trailing(HostPackageState state, bool offline) => Row(
+    mainAxisSize: MainAxisSize.min,
+    spacing: 4,
+    children: [
+      if (offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
+      if (state.status == HostPackageStatus.outdated)
+        const PluginBadge('可更新', tone: PluginBadgeTone.warning)
+      else if (state.status == HostPackageStatus.orphaned)
+        const PluginBadge('残留进程', tone: PluginBadgeTone.danger)
+      else if (state.status == HostPackageStatus.installed)
+        const PluginBadge('已安装', tone: PluginBadgeTone.official)
+      else
+        const PluginBadge('待确认', tone: PluginBadgeTone.warning),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
-    final snapshot = ref.watch(hostPackagesProvider).value;
-    final catalog = snapshot;
-    final offline = snapshot?.source == 'asset';
-    final shown = <(HostPackage, HostPackageState)>[
-      for (final package in catalog?.packages ?? const <HostPackage>[])
-        if (_states[package.id]?.isInstalled ?? false) (package, _states[package.id]!),
-    ];
-    if (shown.isEmpty) return const SizedBox.shrink();
+    final snapshot = ref.watch(hostPackagesProvider);
+    final catalog = snapshot.value;
+    final offline = catalog?.source == 'asset';
+    final packages = catalog?.packages ?? const <HostPackage>[];
+    final listed = _listed;
+
+    // 系统组件这一组永远出现：装没装、判不判得出来，用户都要看得见。
+    // 之前「没有数据就整块消失」，结果 helper 明明在跑，已安装页却什么都没有。
+    final children = <Widget>[];
+    if (catalog == null) {
+      children.add(
+        ListPageRow(
+          leading: Padding(
+            padding: const EdgeInsets.all(12),
+            child: SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+          ),
+          leadingWidth: 40,
+          title: '正在检查',
+          titleStyle: pluginRowTitle(context),
+          subtitle: snapshot.hasError ? '清单读取失败，点这里重试' : '读取本地 helper 状态',
+          trailing: snapshot.hasError
+              ? TextButton(onPressed: () => ref.invalidate(hostPackagesProvider), child: const Text('重试'))
+              : null,
+          onTap: snapshot.hasError ? () => ref.invalidate(hostPackagesProvider) : null,
+        ),
+      );
+    } else if (listed.isEmpty) {
+      children.add(
+        ListPageRow(
+          leading: packages.isEmpty
+              ? const SizedBox.square(dimension: 40)
+              : PluginAvatar(name: packages.first.id, title: packages.first.title, size: 40),
+          leadingWidth: 40,
+          title: packages.isEmpty ? '清单里还没有系统组件' : packages.first.label,
+          titleStyle: pluginRowTitle(context),
+          subtitle: packages.isEmpty ? '清单决定这里显示什么' : '未安装 · 点这里去插件市场获取',
+          trailing: packages.isEmpty ? null : const PluginBadge('未安装', tone: PluginBadgeTone.neutral),
+          onTap: widget.onBrowse,
+        ),
+      );
+    } else {
+      for (final (package, state) in listed) {
+        children.add(
+          ListPageRow(
+            leading: PluginAvatar(name: package.id, title: package.title, size: 40),
+            leadingWidth: 40,
+            title: package.label,
+            titleStyle: pluginRowTitle(context),
+            subtitle: _subtitle(package, state),
+            trailing: _trailing(state, offline),
+            onTap: widget.onBrowse,
+          ),
+        );
+      }
+    }
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: ListPageCard(
-        title: '系统组件',
-        children: [
-          for (final (package, state) in shown)
-            ListPageRow(
-              leading: PluginAvatar(name: package.id, title: package.title, size: 40),
-              leadingWidth: 40,
-              title: package.label,
-              titleStyle: pluginRowTitle(context),
-              subtitle: state.status == HostPackageStatus.outdated
-                  ? '版本 ${state.installedVersion} · 可更新到 ${package.version}'
-                  : '版本 ${state.installedVersion}',
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 4,
-                children: [
-                  if (offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
-                  state.status == HostPackageStatus.outdated
-                      ? const PluginBadge('可更新', tone: PluginBadgeTone.warning)
-                      : const PluginBadge('已安装', tone: PluginBadgeTone.official),
-                ],
-              ),
-              onTap: widget.onBrowse,
-            ),
-        ],
-      ),
+      child: ListPageCard(title: '系统组件', children: children),
     );
   }
 }

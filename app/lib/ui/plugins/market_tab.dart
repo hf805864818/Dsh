@@ -189,14 +189,14 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
     return SliverMainAxisGroup(
       slivers: [
         SliverToBoxAdapter(child: searchField),
+        // 破小鸭's own packages sit right under the search field: they are the
+        // ones this fork ships and maintains, so they come before the market's
+        // sections. Adding another package to the manifest grows this group.
+        const SliverToBoxAdapter(child: _HostPackagesSection()),
         ...section(MarketSection.official, l10n.marketSectionOfficial),
         ...section(MarketSection.adapted, l10n.marketSectionAdapted),
         SliverToBoxAdapter(child: _SectionTitle(l10n.marketSectionAll)),
         ...body,
-        // 系统组件 go after the market list: a card at the top pushed the
-        // 全部 section below the fold on phone-sized screens. The 已安装 tab
-        // still surfaces them first (InstalledHostPackagesCard).
-        const SliverToBoxAdapter(child: _HostPackagesSection()),
         const SliverToBoxAdapter(child: _SubmitPlugin()),
       ],
     );
@@ -432,7 +432,10 @@ class _HostPackagesSection extends ConsumerWidget {
     // 免得用户以为是 release 上的最新版本。
     final offline = catalog.value?.source == 'asset';
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // 这一组的标题跟着内容走：没有包时整组不出现，不留一个空标题。
+        const _SectionTitle('破小鸭'),
         for (final package in packages)
           _HostPackageCard(key: ValueKey(package.id), package: package, offline: offline),
       ],
@@ -601,7 +604,7 @@ class _HostPackageCardState extends State<_HostPackageCard> with WidgetsBindingO
     HostPackageStatus.outdated => '已装 ${_state.installedVersion}，最新 ${widget.package.version}',
     HostPackageStatus.orphaned => '包已卸载，但 helper 进程还在跑（${_state.runningVersion}）',
     HostPackageStatus.notInstalled => '未安装',
-    HostPackageStatus.unknown => '正在检查',
+    HostPackageStatus.unknown => '状态待确认，点卡片看说明',
   };
 
   void _guide() {
