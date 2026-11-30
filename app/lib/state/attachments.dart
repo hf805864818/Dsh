@@ -266,15 +266,15 @@ Future<PickedAttachments> _readAttachmentFiles(
       problem ??= appL10n.stateAttachmentFileLimit(file.name);
       continue;
     }
-    final messageBudget = file.path == null ? maxInMemoryMessageBytes : maxMessageBytes;
-    if (length != null && usedBytes + length > messageBudget) {
-      problem ??= appL10n.stateAttachmentTotalLimit;
-      continue;
-    }
     if (length != null && length > maxInMemoryFileBytes && file.path == null) {
       // No path and too large for the in-memory picker: refuse before reading
       // the whole file into the heap. A path-backed pick is handled below.
       problem ??= appL10n.stateAttachmentFileLimit(file.name);
+      continue;
+    }
+    final messageBudget = file.path == null ? maxInMemoryMessageBytes : maxMessageBytes;
+    if (length != null && usedBytes + length > messageBudget) {
+      problem ??= appL10n.stateAttachmentTotalLimit;
       continue;
     }
     if (length != null && length > maxInMemoryAttachmentBytes && file.path != null) {
@@ -379,11 +379,11 @@ class OhosAttachmentPicker extends DeviceAttachmentPicker {
   @override
   Future<PickedAttachments> pickFiles({int limit = maxAttachments, int heldBytes = 0}) async {
     if (limit <= 0) return PickedAttachments(const [], problem: appL10n.chatAttachmentLimit(maxAttachments));
-    if (heldBytes >= maxMessageBytes) return PickedAttachments(const [], problem: appL10n.stateAttachmentTotalLimit);
+    if (heldBytes >= maxInMemoryMessageBytes) return PickedAttachments(const [], problem: appL10n.stateAttachmentTotalLimit);
     return _files.consume(
       limit: limit.clamp(1, maxAttachments),
       maxFileBytes: maxFileBytes,
-      maxTotalBytes: (maxMessageBytes - heldBytes).clamp(0, maxMessageBytes),
+      maxTotalBytes: (maxInMemoryMessageBytes - heldBytes).clamp(0, maxMessageBytes),
       maxImageBytes: maxImageBytes,
       allowEmpty: false,
       use: (entries) async {

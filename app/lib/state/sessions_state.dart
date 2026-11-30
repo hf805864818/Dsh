@@ -307,6 +307,9 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
   /// which conversations are archived yet. Without it, a slow or broken
   /// `workspace/follow` makes every archived conversation look active.
   Future<void> _syncArchived(DshClient client) {
+    // Widget tests use a fake clock; a 5 s timeout on a stream that never
+    // emits would outlive the test. Their fixtures deliver the baseline.
+    if (isFlutterTestMode) return Future.value();
     if (_archivedRead case final pending?) return pending;
     if (_archivedKnown &&
         _archivedSyncedAt != null &&

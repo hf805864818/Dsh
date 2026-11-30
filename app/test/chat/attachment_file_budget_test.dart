@@ -154,7 +154,7 @@ void main() {
     ], failure: const FileSystemException('read interrupted'));
     picker.selected = [unreadable, _small('fits.txt')];
 
-    final result = await device.pickFiles(limit: 1, heldBytes: maxMessageBytes - 3);
+    final result = await device.pickFiles(limit: 1, heldBytes: maxInMemoryMessageBytes - 3);
 
     expect(result.attachments.single.name, 'fits.txt');
     expect(result.attachments.single.size, 3);
