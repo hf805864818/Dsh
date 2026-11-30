@@ -228,6 +228,10 @@ flowchart TD
 
 这两个都不是 Dart 编译错误，也不影响 `compile` job 出包；但它们会让整条 `iOS compile` 显示 failure，所以一并修掉。推送后要重跑整条流水线确认。
 
+> 状态：音频超时是确定性的测试参数问题，已改；Impeller 空 layer tree 是**假设**（`Assumed`），
+> 如果换成 `ColoredBox` 后仍复现，下一步是在集成检查的构建里单独关闭 Impeller，
+> 而不是改真实 App 的渲染设置。
+
 ---
 
 ## 7. 变更记录
