@@ -247,10 +247,18 @@ class HostPackageCatalog {
   static const remoteUrl = 'https://raw.githubusercontent.com/hf805864818/Dsh/main/market/host-packages.json';
   static const assetPath = 'assets/helper/host-packages.json';
 
-  /// `flutter test` defines FLUTTER_TEST. Widget tests must not reach the
-  /// network: their fake clock ends while the manifest timeout is still
-  /// pending, which fails the test with "Pending timers".
-  static const _testMode = bool.fromEnvironment('FLUTTER_TEST');
+  /// `flutter test` marks the process with FLUTTER_TEST (a dart-define in some
+  /// tool versions, an environment variable in others). Widget tests must not
+  /// reach the network: their fake clock ends while the manifest timeout is
+  /// still pending, which fails the test with "Pending timers".
+  static bool get _testMode {
+    if (const bool.fromEnvironment('FLUTTER_TEST')) return true;
+    try {
+      return Platform.environment['FLUTTER_TEST'] == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
 
   static Future<HostPackageCatalog> load({http.Client? client}) async {
     if (_testMode) {
