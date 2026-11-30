@@ -19,6 +19,7 @@ import '../../runtime/runtime_bridge.dart';
 import '../../state/android_features.dart';
 import '../../state/app_info.dart';
 import '../../state/connection_state.dart';
+import '../../state/host_packages.dart' show probeHelperVersion;
 import '../../state/privilege_probe.dart';
 import '../../state/privilege_state.dart';
 import '../../state/settings_state.dart';
@@ -192,6 +193,11 @@ class _PrivilegeSection extends ConsumerStatefulWidget {
 class _PrivilegeSectionState extends ConsumerState<_PrivilegeSection> {
   bool _busy = false;
 
+  /// The loopback helper is the path host_* actually uses now; its version is
+  /// worth more than the old /host mount flag.
+  String? _helperVersion;
+  bool _helperChecked = false;
+
   @override
   void initState() {
     super.initState();
@@ -201,7 +207,13 @@ class _PrivilegeSectionState extends ConsumerState<_PrivilegeSection> {
   Future<void> _probe() async {
     setState(() => _busy = true);
     await ref.read(privilegeControllerProvider.notifier).refreshProbe();
-    if (mounted) setState(() => _busy = false);
+    final helper = await probeHelperVersion();
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _helperChecked = true;
+      _helperVersion = helper;
+    });
   }
 
   /// The switch itself. The diagnostics page owns no conversation, so it claims
@@ -271,6 +283,14 @@ class _PrivilegeSectionState extends ConsumerState<_PrivilegeSection> {
         if (status case final probe? when probe.appVersion.isNotEmpty)
           InfoRow(label: '版本', value: probe.appVersion),
         InfoRow(label: '签名状态', value: phaseText),
+        InfoRow(
+          label: 'Helper',
+          value: !_helperChecked
+              ? '检查中…'
+              : _helperVersion == null
+              ? '未连接（127.0.0.1:47921）'
+              : '运行中 · v$_helperVersion',
+        ),
         if (view.message case final message? when message.isNotEmpty) InfoRow(label: '说明', value: message),
         if (status case final probe? when probe.readable.isNotEmpty)
           InfoRow(label: '可读', value: probe.readable.join('\n'), mono: true),
@@ -293,7 +313,7 @@ class _PrivilegeSectionState extends ConsumerState<_PrivilegeSection> {
         // Written by the plugin itself when the engine loaded it: the difference
         // between "the file was copied" and "this process can reach the host".
         if (status case final probe? when probe.hostToolsRun.isNotEmpty)
-          InfoRow(label: '宿主自检', value: probe.hostToolsRun),
+          InfoRow(label: '宿主自检（插件上次启动时）', value: probe.hostToolsRun),
         if (status case final probe? when probe.layout.isNotEmpty)
           InfoRow(label: '越狱布局', value: probe.layout),
         if (status case final probe?)
@@ -317,7 +337,7 @@ class _PrivilegeSectionState extends ConsumerState<_PrivilegeSection> {
         ListPageRow(
           icon: view.active ? AppIcons.lock : AppIcons.unlock,
           title: view.active ? '停用全权限' : '启用全权限',
-          subtitle: view.active ? '把引擎切回普通参数，宿主目录不再可写' : '停引擎 → 把宿主 / 挂到 /host → 以全权限参数重启',
+          subtitle: view.active ? '把引擎切回普通参数，宿主目录不再可写' : '停引擎 → 连上本地 helper（127.0.0.1:47921）→ 以全权限参数重启',
           subtitleMaxLines: 2,
           danger: view.active,
           onTap: _busy || (!view.canOffer && view.phase != PrivilegePhase.failed)

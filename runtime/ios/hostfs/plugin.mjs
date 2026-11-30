@@ -328,29 +328,58 @@ export async function apply(ctx, config) {
       for (const dispose of disposers) dispose();
     });
 
-    // What the Diagnostics page reads: not just "a file was copied", and not just one
-    // probe. `list` on /var/mobile/Documents came back EPERM while `stat` on the same
-    // path works in the App process, which means the two are gated differently — so
-    // the report runs each verb separately and names the one that failed.
+    // What the Diagnostics page reads. The host_* tools reach the device
+    // through the root helper over loopback: the App sandbox blocks native
+    // opendir and Unix-socket connect (measured on device), so the report
+    // tests the helper first and only notes whether the native binding is
+    // usable. A failing native check no longer means full permission is broken.
     const checks = [];
-    const probe = (label, run) => {
-      try {
-        checks.push({ label, ok: true, detail: String(run()) });
-      } catch (error) {
-        checks.push({ label, ok: false, detail: String(error?.message ?? error) });
+    const push = (label, ok, detail) => checks.push({ label, ok, detail });
+    const describe = (error) => String(error?.message ?? error);
+    const count = (value) => `${Array.isArray(value) ? value.length : 0} 项`;
+
+    let helperOk = false;
+    try {
+      const ping = await helper(HELPER, 'ping');
+      helperOk = true;
+      push('helper 连接', true, `v${ping?.version ?? '?'} · uid ${ping?.uid ?? '?'}`);
+    } catch (error) {
+      push('helper 连接', false, describe(error));
+    }
+    if (helperOk) {
+      const checksThroughHelper = [
+        ['list /var/mobile/Documents', 'fs.list', { path: '/var/mobile/Documents' }, count],
+        ['read /etc/hosts', 'fs.read', { path: '/etc/hosts', limit: 64 }, (value) => `${value?.bytes ?? 0} 字节`],
+      ];
+      for (const [label, op, payload, format] of checksThroughHelper) {
+        try {
+          push(label, true, format(await helper(HELPER, op, payload)));
+        } catch (error) {
+          push(label, false, describe(error));
+        }
       }
-    };
+      if (config?.appDocuments) {
+        try {
+          push('list 本 App Documents', true, count(await helper(HELPER, 'fs.list', { path: config.appDocuments })));
+        } catch (error) {
+          push('list 本 App Documents', false, describe(error));
+        }
+      }
+    }
+    // Informational only: the native binding is the fallback, and on this
+    // device the sandbox usually says no even though the helper path works.
     if (!native) {
-      checks.push({ label: 'binding', ok: false, detail: `不可用（${nativeProblem ?? '未链接'}）` });
+      push('native 绑定', false, `不可用（${nativeProblem ?? '未链接'}）`);
     } else {
-      probe('stat /var/mobile/Documents', () => native.stat('/var/mobile/Documents').kind);
-      probe('list /var/mobile/Documents', () => `${native.list('/var/mobile/Documents').length} 项`);
-      if (config?.appDocuments) probe('list 本 App Documents', () => `${native.list(config.appDocuments).length} 项`);
-      probe('read /etc/hosts', () => `${native.read('/etc/hosts', 64).bytes} 字节`);
-      probe('list /var/mobile/Media', () => `${native.list('/var/mobile/Media').length} 项`);
+      try {
+        push('native list /var/mobile/Documents', true, `${native.list('/var/mobile/Documents').length} 项`);
+      } catch (error) {
+        push('native list /var/mobile/Documents', false, describe(error));
+      }
     }
     const selftest = {
-      ok: checks.every((check) => check.ok),
+      // 判定看 helper：它能连上，host_* 就能用。native 那几行只作参考。
+      ok: helperOk && checks.filter((check) => !check.label.startsWith('native')).every((check) => check.ok),
       checks,
     };
     await record({ stage: 'ready', ok: true, tools: Object.keys(handlers).length, selftest });
