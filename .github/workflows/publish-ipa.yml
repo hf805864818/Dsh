@@ -46,18 +46,28 @@ jobs:
       SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
     steps:
       - name: Make sure the app was really compiled
+        id: check
         run: |
           set -euo pipefail
           compile=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
                       --jq '[.jobs[] | select(.name == "compile")] | first | .conclusion // "missing"')
           echo "compile job conclusion: $compile"
+          # A newer push cancels an in-flight build; that is the intended
+          # behaviour of the concurrency group, not a publishing failure.
+          if [ "$compile" = "cancelled" ] || [ "$compile" = "skipped" ]; then
+            echo "::notice title=publish::compile was $compile, nothing to publish"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$compile" != "success" ]; then
             echo "::error title=publish::the compile job ended as '$compile', nothing to publish"
             exit 1
           fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
 
       - name: Find the unsigned IPA artifact
         id: find
+        if: steps.check.outputs.skip != 'true'
         run: |
           set -euo pipefail
           id=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
