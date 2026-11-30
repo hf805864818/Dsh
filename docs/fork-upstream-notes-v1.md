@@ -85,6 +85,9 @@ tooling/ios/host-helper/sync-manifest.py
 tooling/ios/host-helper/check-package.py
 ```
 
+新增一个「破小鸭」插件（系统组件 / 市场插件 / 内置能力）的完整步骤见
+[`docs/adding-plugins-v1.md`](adding-plugins-v1.md)。
+
 ### 3.3 远程网关
 
 ```text
