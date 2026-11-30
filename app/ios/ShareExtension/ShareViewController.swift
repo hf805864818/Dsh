@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 final class ShareViewController: UIViewController {
   /// The same limits as SharePlugin.kt.
   private static let maxItems = 9
-  private static let maxFileBytes: Int64 = 200 * 1024 * 1024
-  private static let maxTotalBytes: Int64 = 400 * 1024 * 1024
+  private static let maxFileBytes: Int64 = 2 * 1000 * 1000 * 1000
+  private static let maxTotalBytes: Int64 = 2 * 1000 * 1000 * 1000
   private static let maxTextCharacters = 200_000
 
   private let work = DispatchQueue(label: "dsh.share.extension")

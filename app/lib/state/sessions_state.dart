@@ -136,6 +136,11 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
   int _appliedRefreshSeq = 0;
   List<SessionSummary> _all = const [];
   Set<String> _archived = const {};
+  /// Whether [_archived] came from the Host's workspace stream. Until it has,
+  /// the list is not safe to show: `session/list` includes archived rows.
+  bool _archivedKnown = false;
+  DateTime? _archivedSyncedAt;
+  Future<void>? _archivedRead;
   ReadListOrigin? _origin;
   Future<List<SessionSummary>>? _buildRead;
 
@@ -207,6 +212,9 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
       _deleted.clear();
       _deleting.clear();
       _archived = const {};
+      _archivedKnown = false;
+      _archivedSyncedAt = null;
+      _archivedRead = null;
       _origin = null;
       _titles.clear();
       _titleFailures.clear();
@@ -258,24 +266,79 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     // session/list includes archived sessions; the workspace stream says which.
     final workspaces = conn.client.watchWorkspaces().listen((update) {
       if (!r.mounted) return;
-      final archived = switch (update) {
-        WorkspaceBaseline(:final archivedSessionIds) => archivedSessionIds,
+      // Besides the baseline and archived updates, a `replace` frame carries
+      // the full state when access changes (the gateway relays one too).
+      final full = update is WorkspaceBaseline ? update : workspaceReplaceFrame(update);
+      final archived = full?.archivedSessionIds ?? switch (update) {
         WorkspaceArchivedUpdate(:final archivedSessionIds) => archivedSessionIds,
         _ => null,
       };
       if (archived == null) return;
       _archived = archived.toSet();
+      _archivedKnown = true;
+      _archivedSyncedAt = DateTime.now();
       // While a list loads, it picks the new set up itself.
       if (state.hasValue && !state.isLoading) state = AsyncData(_visible());
     }, onError: (_) {});
+    // Host events can go silent without the mux dropping (a relay, a gateway,
+    // a phone returning from the background). Poll while the app is in front
+    // so a missed event cannot leave the drawer stale until a restart.
+    final poll = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!r.mounted || state.isLoading || _listsOut > 0) return;
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+      unawaited(_refresh(afterBuild: false));
+    });
     ref.onDispose(() {
       _debounce?.cancel();
+      poll.cancel();
       _titlesLanded?.cancel();
       _titlesLanded = null;
       unawaited(sub.cancel());
       unawaited(workspaces.cancel());
     });
     return _buildRead = _load(r, conn.client, seq, identity);
+  }
+
+  /// Reads one workspace snapshot when the long-lived stream hasn't said
+  /// which conversations are archived yet. Without it, a slow or broken
+  /// `workspace/follow` makes every archived conversation look active.
+  Future<void> _syncArchived(DshClient client) {
+    if (_archivedRead case final pending?) return pending;
+    if (_archivedKnown &&
+        _archivedSyncedAt != null &&
+        DateTime.now().difference(_archivedSyncedAt!) < const Duration(minutes: 2)) {
+      return Future.value();
+    }
+    final future = _readArchivedSnapshot(client);
+    _archivedRead = future;
+    return future.whenComplete(() {
+      if (identical(_archivedRead, future)) _archivedRead = null;
+    });
+  }
+
+  Future<void> _readArchivedSnapshot(DshClient client) async {
+    try {
+      final update = await client
+          .watchWorkspaces()
+          .firstWhere(
+            (u) => u is WorkspaceBaseline || u is WorkspaceArchivedUpdate || workspaceReplaceFrame(u) != null,
+          )
+          .timeout(const Duration(seconds: 5));
+      if (!ref.mounted || _host != ref.read(activeHostProvider)) return;
+      final full = update is WorkspaceBaseline ? update : workspaceReplaceFrame(update);
+      final ids = full?.archivedSessionIds ??
+          switch (update) {
+            WorkspaceArchivedUpdate(:final archivedSessionIds) => archivedSessionIds,
+            _ => const <String>[],
+          };
+      _archived = ids.toSet();
+      _archivedKnown = true;
+      _archivedSyncedAt = DateTime.now();
+      if (state.hasValue && !state.isLoading) state = AsyncData(_visible());
+    } catch (_) {
+      // The live stream may still land; the next refresh asks again.
+    }
   }
 
   Future<List<SessionSummary>> _load(Ref r, DshClient client, int seq, ReadListIdentity? identity) async {
@@ -557,6 +620,9 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     final cache = r.read(readListCacheProvider);
     final activity = cache.beginRefresh(ReadListKind.sessions, identity);
     try {
+      // Archived rows are still in session/list; know which ones before
+      // publishing the first page.
+      await _syncArchived(conn.client);
       final sessions = await _load(r, conn.client, seq, identity);
       if (r.mounted && seq == _loadSeq) {
         state = AsyncData(sessions);
@@ -940,9 +1006,15 @@ class CurrentSessionController extends Notifier<String?> {
   /// from a share or a launcher shortcut on a cold start): that choice stands.
   bool _touched = false;
 
+  /// Completes when the saved selection has been read (or there was none).
+  /// A send waits for it: a quick send on a cold start must not create a new
+  /// conversation before the old one has been restored.
+  Future<void> get ready => _restoreFuture ?? Future.value();
+  Future<void>? _restoreFuture;
+
   @override
   String? build() {
-    _restore();
+    _restoreFuture = _restore();
     return null;
   }
 

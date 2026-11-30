@@ -457,7 +457,7 @@
       }
     }
   },
-  "stateAttachmentFileLimit": "文件「{name}」超过 200 MB",
+  "stateAttachmentFileLimit": "文件「{name}」超过 2 GB",
   "@stateAttachmentFileLimit": {
     "placeholders": {
       "name": {

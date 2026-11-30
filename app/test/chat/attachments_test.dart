@@ -53,8 +53,8 @@ void main() {
     test('empty and oversized attachments are refused with a reason', () {
       expect(attachmentProblem(textFile('a.txt', '')), contains('空文件'));
       expect(
-        attachmentProblem(DraftAttachment(name: 'big.zip', bytes: Uint8List(maxFileBytes + 1))),
-        contains('200 MB'),
+        attachmentProblem(DraftAttachment(name: 'big.zip', size: maxInMemoryFileBytes + 1)),
+        contains('2 GB'),
       );
       expect(attachmentProblem(textFile('ok.txt')), isNull);
     });
@@ -129,12 +129,12 @@ void main() {
 
     testWidgets('oversized picks are refused with a note, the rest kept', (tester) async {
       final harness = ChatHarness(session: 's1')
-        ..picker.files = [DraftAttachment(name: 'huge.bin', bytes: Uint8List(maxFileBytes + 1)), textFile('small.txt')];
+        ..picker.files = [DraftAttachment(name: 'huge.bin', size: maxInMemoryFileBytes + 1), textFile('small.txt')];
       await pumpScreen(tester, harness);
       await attachFrom(tester, '文件');
       expect(find.text('small.txt'), findsOneWidget);
       expect(find.text('huge.bin'), findsNothing);
-      expect(find.textContaining('超过 200 MB'), findsOneWidget);
+      expect(find.textContaining('超过 2 GB'), findsOneWidget);
     });
 
     testWidgets('a cancelled camera adds nothing', (tester) async {

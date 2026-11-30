@@ -419,6 +419,32 @@ class DshConnection {
     );
   }
 
+  /// POSTs a file body without holding it in memory (used for large
+  /// `session/uploadFileBinary` attachments). The stream is consumed once.
+  Future<DshHttpResponse> postStream(
+    String path,
+    Stream<List<int>> body, {
+    required int contentLength,
+    Map<String, String>? query,
+    String contentType = 'application/octet-stream',
+    Duration? timeout,
+    bool followRedirects = false,
+    int? maxResponseBytes,
+    DshHttpAbort? abort,
+  }) {
+    return _exchange(
+      'POST',
+      resolve(path, query),
+      bodyStream: body,
+      contentLength: contentLength,
+      contentType: contentType,
+      timeout: timeout,
+      followRedirects: followRedirects,
+      maxResponseBytes: maxResponseBytes,
+      abort: abort,
+    );
+  }
+
   /// Authenticated GET returning the raw response (any status), e.g. the
   /// Host's `/api/file?path=…` file route. [headers] adds request headers
   /// (`if-none-match`). Optional limits keep this connection's custom client
@@ -589,6 +615,8 @@ class DshConnection {
     String method,
     Uri uri, {
     List<int>? body,
+    Stream<List<int>>? bodyStream,
+    int? contentLength,
     String? contentType,
     Map<String, String>? headers,
     bool followRedirects = true,
@@ -635,7 +663,10 @@ class DshConnection {
       if (cookie != null) req.headers.set(HttpHeaders.cookieHeader, cookie!.header);
       if (contentType != null) req.headers.set(HttpHeaders.contentTypeHeader, contentType);
       headers?.forEach(req.headers.set);
-      if (body != null) {
+      if (bodyStream != null) {
+        req.contentLength = contentLength ?? -1;
+        await req.addStream(bodyStream);
+      } else if (body != null) {
         req.contentLength = body.length;
         req.add(body);
       }

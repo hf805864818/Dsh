@@ -22208,7 +22208,7 @@ class L10nZh extends L10n {
 
   @override
   String stateAttachmentFileLimit(String name) {
-    return '文件「$name」超过 200 MB';
+    return '文件「$name」超过 2 GB';
   }
 
   @override

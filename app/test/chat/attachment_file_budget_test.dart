@@ -163,7 +163,7 @@ void main() {
   });
 
   test('first rejection remains visible after a later file read failure', () async {
-    final large = _File('large.zip', const [], reportedLength: maxFileBytes + 1);
+    final large = _File('large.zip', const [], reportedLength: maxInMemoryFileBytes + 1);
     final unreadable = _File('unreadable.txt', const [], failure: const FileSystemException('cannot open'));
     picker.selected = [large, unreadable, _small('good.txt')];
 
@@ -228,21 +228,21 @@ void main() {
     expect(large.wholeReads, 0);
   });
 
-  for (final reported in <int?>[null, 0, 1, maxFileBytes]) {
+  for (final reported in <int?>[null, 0, 1, maxInMemoryFileBytes]) {
     test('unknown or stale size $reported still stops at the first oversized chunk', () async {
-      final file = _File('export.zip', _megabytes(maxFileBytes ~/ _mib + 1), reportedLength: reported);
+      final file = _File('export.zip', _megabytes(maxInMemoryFileBytes ~/ _mib + 1), reportedLength: reported);
       picker.selected = [file];
       final result = await device.pickFiles();
       expect(result.attachments, isEmpty);
       expect(result.problem, appL10n.stateAttachmentFileLimit(file.name));
-      expect(file.consumed, maxFileBytes + _mib);
+      expect(file.consumed, maxInMemoryFileBytes + _mib);
       expect(file.closed, isTrue);
       expect(file.wholeReads, 0);
     });
   }
 
   test('one oversized upstream chunk is rejected and the tail is never requested', () async {
-    final file = _File('single.bin', [Uint8List(maxFileBytes + 1), Uint8List(1)]);
+    final file = _File('single.bin', [Uint8List(maxInMemoryFileBytes + 1), Uint8List(1)]);
     picker.selected = [file];
     final result = await device.pickFiles();
     expect(result.attachments, isEmpty);
@@ -309,11 +309,11 @@ void main() {
   });
 
   test('normal file named png retains the 200 MiB allowance and accepts its exact boundary', () async {
-    final file = _File('not-an-image.png', _megabytes(maxFileBytes ~/ _mib), reportedLength: maxFileBytes);
+    final file = _File('not-an-image.png', _megabytes(maxInMemoryFileBytes ~/ _mib), reportedLength: maxInMemoryFileBytes);
     picker.selected = [file];
     final result = await device.pickFiles();
     expect(result.problem, isNull);
-    expect(result.attachments.single.size, maxFileBytes);
+    expect(result.attachments.single.size, maxInMemoryFileBytes);
     expect(result.attachments.single.isImage, isFalse);
   });
 
@@ -327,7 +327,7 @@ void main() {
   });
 
   test('bad files do not consume capacity and the first issue survives later overflow', () async {
-    final large = _File('large.zip', const [], reportedLength: maxFileBytes + 1);
+    final large = _File('large.zip', const [], reportedLength: maxInMemoryFileBytes + 1);
     final empty = _File('empty.txt', const []);
     final extra = _small('not-read.txt');
     picker.selected = [large, empty, _small('a.txt'), _small('b.txt'), extra];

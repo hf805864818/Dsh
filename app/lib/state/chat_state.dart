@@ -511,6 +511,10 @@ class ChatController extends Notifier<ChatState> {
   Completer<bool> _syncReady = Completer<bool>();
   Future<bool>? _resyncFuture;
   Object? _resyncOwner;
+  /// A send that is still only a local bubble. If the Host accepted it but
+  /// the follow stream went quiet, the bubble would say 「发送中」 forever;
+  /// the watchdog reopens the follow and, failing that, offers a retry.
+  Timer? _settleWatchdog;
   bool _autoApprove = false;
   Set<String> _autoAnswered = const {};
   HostRef? _approvalHost;
@@ -588,6 +592,8 @@ class ChatController extends Notifier<ChatState> {
     _historyRead = null;
     _moving.clear();
     _delivering.clear();
+    _settleWatchdog?.cancel();
+    _settleWatchdog = null;
     _synchronized = false;
     _syncScope = Object();
     _resyncFuture = null;
@@ -618,6 +624,8 @@ class ChatController extends Notifier<ChatState> {
       _finishUsageTurn(UsageOutcome.unknown);
       _followEpoch?.retire();
       if (!_syncReady.isCompleted) _syncReady.complete(false);
+      _settleWatchdog?.cancel();
+      _settleWatchdog = null;
       release?.cancel();
       _flush?.cancel();
       _flush = null;
@@ -788,6 +796,34 @@ class ChatController extends Notifier<ChatState> {
         }
       }
     })();
+  }
+
+  /// Watches one accepted send until the Host echoes it. The echo can be
+  /// the inbox slot, a user/message event or a claim; none of them means the
+  /// follow stream itself went silent, which a resync repairs.
+  void _armSettleWatchdog(String requestId) {
+    _settleWatchdog?.cancel();
+    if (!ref.mounted) return;
+    _settleWatchdog = Timer(const Duration(seconds: 20), () async {
+      if (!ref.mounted) return;
+      bool echoed() =>
+          _inboxIds().contains(requestId) ||
+          _transcript.items.whereType<UserChatItem>().any((item) => item.requestId == requestId);
+      bool waiting() => _pending.any((p) => p.requestId == requestId && !p.failed);
+      if (!waiting() || echoed()) return;
+      final synced = await resync();
+      if (!ref.mounted || !synced) return;
+      // A fresh snapshot may take a moment to carry the echo.
+      await Future<void>.delayed(const Duration(seconds: 3));
+      if (!ref.mounted || !waiting() || echoed()) return;
+      _pending = List.unmodifiable([
+        for (final p in _pending) p.requestId == requestId ? p.failedAt(_transcript.cursor) : p,
+      ]);
+      state = state.copyWith(
+        pending: _placePending(),
+        error: appL10n.stateChatSyncInterrupted,
+      );
+    });
   }
 
   void _retireHostRequests() {
@@ -1424,6 +1460,7 @@ class ChatController extends Notifier<ChatState> {
       // Delivered: sent, even if the watch moved on meanwhile (its echo comes on the new one).
       if (!_currentOperation(operation)) return true;
       state = state.copyWith(error: stopFailed, notice: notice);
+      _armSettleWatchdog(requestId);
       return true;
     } catch (e) {
       // The echo or durable inbox/claim/end feedback proves acceptance (also when a preparation
@@ -1436,6 +1473,7 @@ class ChatController extends Notifier<ChatState> {
               _withdrawn.contains(requestId) ||
               _inboxIds().contains(requestId))) {
         _sent();
+        _armSettleWatchdog(requestId);
         return true;
       }
       if (!_currentOperation(operation)) return retire(uncertain: _outcomeUnknown(e));
@@ -1617,7 +1655,12 @@ class ChatController extends Notifier<ChatState> {
       if (attachment.isImage != images) continue;
       _requireCurrent(operation);
       try {
-        if (client.supportsEndpoint('fileUploads/upload')) {
+        if (attachment.path case final path?) {
+          // A large file stays on disk: the upload streams it in chunks and
+          // never holds a second copy in the phone's heap.
+          final receipt = await client.uploadFilePath(sessionId, path, name: attachment.name);
+          receipts.add(receipt.receiptId);
+        } else if (client.supportsEndpoint('fileUploads/upload')) {
           final receipt = await client.uploadFile(sessionId, attachment.bytes, name: attachment.name);
           receipts.add(receipt.receiptId);
         } else {

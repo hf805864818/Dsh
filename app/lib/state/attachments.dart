@@ -22,7 +22,20 @@ import 'connection_state.dart';
 /// upload on hosts that support it) and referenced by its receipt. Which one
 /// is decided from the bytes, not the file name.
 class DraftAttachment {
-  DraftAttachment({required this.name, required this.bytes, this.mediaType}) : id = _nextId++;
+  DraftAttachment({
+    required this.name,
+    Uint8List? bytes,
+    this.path,
+    int? size,
+    this.mediaType,
+  })  : bytes = bytes ?? Uint8List(0),
+        size = size ?? bytes?.length ?? 0,
+        id = _nextId++;
+
+  /// A file that stays on disk until the send. Kept for large picks so the
+  /// composer never holds a copy in memory; [bytes] is empty.
+  factory DraftAttachment.file(String name, {required String path, required int size}) =>
+      DraftAttachment(name: name, path: path, size: size);
 
   factory DraftAttachment.sniff(String name, Uint8List bytes) =>
       DraftAttachment(name: name, bytes: bytes, mediaType: inlineImageType(bytes));
@@ -34,11 +47,14 @@ class DraftAttachment {
   final String name;
   final Uint8List bytes;
 
+  /// Set for a large file staged from disk (streamed on upload).
+  final String? path;
+
   /// Set for inline images; null for files.
   final String? mediaType;
 
   bool get isImage => mediaType != null;
-  int get size => bytes.length;
+  final int size;
 }
 
 /// Valid file picks plus the first rejected item, so an unreadable or oversized
@@ -58,7 +74,17 @@ const maxImageBytes = 20 * 1024 * 1024;
 /// staged bytes (about two while assembling), so one message also has
 /// [maxMessageBytes]. On a host without that route the client falls back to
 /// base64 and refuses what one RPC frame can't hold.
-const maxFileBytes = 200 * 1024 * 1024;
+const maxFileBytes = 2 * 1000 * 1000 * 1000;
+
+/// Above this, a picked file is kept by path and streamed on send instead of
+/// being read into the composer's heap. Images always stay in memory: DSH
+/// takes them inline and their own limit is [maxImageBytes].
+const maxInMemoryAttachmentBytes = 48 * 1024 * 1024;
+
+/// A file read into the composer's heap is bounded by the phone, not by the
+/// Host. Path-backed files (above [maxInMemoryAttachmentBytes]) may use the
+/// full [maxFileBytes]; an in-memory one may not.
+const maxInMemoryFileBytes = 200 * 1024 * 1024;
 
 /// At most this many attachments per message (DSH allows 20 images).
 const maxAttachments = 9;
@@ -67,7 +93,7 @@ const maxAttachments = 9;
 /// every file in memory until the message is sent, so the ceiling is the
 /// phone's heap rather than the Host; the share path's Kotlin budget
 /// (`MAX_TOTAL_BYTES`) matches this.
-const maxMessageBytes = 400 * 1024 * 1024;
+const maxMessageBytes = 2 * 1000 * 1000 * 1000;
 
 /// Media type when [bytes] is an image DSH accepts inline, else null.
 String? inlineImageType(Uint8List bytes) {
@@ -105,6 +131,9 @@ String? attachmentProblem(DraftAttachment a) {
     return appL10n.stateAttachmentImageLimit(a.name);
   }
   if (!a.isImage && a.size > maxFileBytes) {
+    return appL10n.stateAttachmentFileLimit(a.name);
+  }
+  if (!a.isImage && a.path == null && a.size > maxInMemoryFileBytes) {
     return appL10n.stateAttachmentFileLimit(a.name);
   }
   return null;
@@ -190,11 +219,23 @@ class DeviceAttachmentPicker implements AttachmentPicker {
 // Both backends use the same bounded Dart reader. Android's FilePicker source
 // and its metadata/stream behavior remain unchanged.
 class _AttachmentFileInput {
-  _AttachmentFileInput(this.name, this.lengthSync, this.readAsByteStream);
-  _AttachmentFileInput.platform(PlatformFile file) : this(file.name, file.lengthSync, file.readAsByteStream);
+  _AttachmentFileInput(this.name, this.lengthSync, this.readAsByteStream, {this.path});
+  _AttachmentFileInput.platform(PlatformFile file)
+      : this(file.name, file.lengthSync, file.readAsByteStream, path: file.path);
   final String name;
   final int? Function() lengthSync;
   final Stream<Uint8List> Function() readAsByteStream;
+  final String? path;
+}
+
+/// The first bytes of a file, enough to tell an inline image from a file.
+Future<Uint8List> _readPrefix(String path, [int length = 12]) async {
+  final bytes = BytesBuilder(copy: false);
+  await for (final chunk in File(path).openRead(0, length)) {
+    bytes.add(chunk);
+    if (bytes.length >= length) break;
+  }
+  return bytes.takeBytes();
 }
 
 Future<PickedAttachments> _readAttachmentFiles(
@@ -223,6 +264,24 @@ Future<PickedAttachments> _readAttachmentFiles(
       problem ??= appL10n.stateAttachmentTotalLimit;
       continue;
     }
+    if (length != null && length > maxInMemoryAttachmentBytes && file.path != null) {
+      final prefix = await _readPrefix(file.path!);
+      final mediaType = inlineImageType(prefix);
+      if (mediaType != null) {
+        // An image still rides inline: DSH has its own, much smaller limit.
+        problem ??= appL10n.stateAttachmentImageLimit(file.name);
+        continue;
+      }
+      final attachment = DraftAttachment.file(file.name, path: file.path!, size: length);
+      final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment);
+      if (issue != null) {
+        problem ??= issue;
+      } else {
+        accepted.add(attachment);
+        usedBytes += length;
+      }
+      continue;
+    }
     final bytes = BytesBuilder(copy: false);
     final prefix = Uint8List(12);
     var prefixLength = 0;
@@ -237,7 +296,7 @@ Future<PickedAttachments> _readAttachmentFiles(
         prefix.setRange(prefixLength, prefixLength + take, chunk);
         prefixLength += take;
         mediaType = inlineImageType(Uint8List.sublistView(prefix, 0, prefixLength));
-        final budget = mediaType == null ? maxFileBytes : maxImageBytes;
+        final budget = mediaType == null ? maxInMemoryFileBytes : maxImageBytes;
         if ((length != null && length > budget) || chunk.length > budget - bytes.length) {
           tooLarge = true;
           break; // Cancels the stream without retaining the excess chunk.

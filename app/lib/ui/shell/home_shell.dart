@@ -18,7 +18,7 @@ import '../../state/adaptive_layout_state.dart';
 import '../../state/android_features.dart';
 import '../../state/drawer_view_state.dart' show drawerSelectionProvider;
 import '../../state/quick_panel_state.dart';
-import '../../state/sessions_state.dart' show currentSessionProvider;
+import '../../state/sessions_state.dart' show currentSessionProvider, sessionsProvider;
 import '../bots/bot_alerts.dart';
 import '../chat/chat_screen.dart';
 import '../chat/composer_toast.dart' show composerToastGap;
@@ -107,6 +107,10 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
   /// 「宠物设置」 from the floating pet's menu (every tap, not deduplicated).
   StreamSubscription<void>? _petSettings;
 
+  /// Refreshes the drawer when the app comes back to the front: host events
+  /// missed while suspended would otherwise leave it stale until restart.
+  AppLifecycleListener? _lifecycle;
+
   @override
   void initState() {
     super.initState();
@@ -121,11 +125,17 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     _petSettings = ref.read(petOverlayChannelProvider).settingsRequests.listen((_) {
       if (mounted) unawaited(PetSettingsPage.open(context));
     });
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (mounted) unawaited(ref.read(sessionsProvider.notifier).refresh());
+      },
+    );
   }
 
   @override
   void dispose() {
     unawaited(_petSettings?.cancel());
+    _lifecycle?.dispose();
     _drawer.dispose();
     _quickPanel.dispose();
     _identityBar.dispose();
@@ -156,7 +166,12 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     side.animateBack(0, curve: AppMotion.glide, duration: AppMotion.of(context, AppMotion.standard));
   }
 
-  void _openDrawer() => _slideOpen(_drawer);
+  void _openDrawer() {
+    // Opening the drawer is the person asking what is there now; a missed
+    // host event must not make the answer a list from minutes ago.
+    unawaited(ref.read(sessionsProvider.notifier).refresh());
+    _slideOpen(_drawer);
+  }
 
   void _closeDrawer() => _slideClosed(_drawer);
 

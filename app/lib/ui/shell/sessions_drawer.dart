@@ -534,10 +534,13 @@ class _SessionList extends ConsumerWidget {
             )
           : null,
       onOpen: (id) {
-        if (ref.read(readListIdentityProvider) != identity ||
-            ref.read(drawerScopeProvider)?.sessions.any((s) => s.sessionId == id) != true) {
-          return;
-        }
+        // A refresh can change the list identity between the tap and this
+        // callback. Only refuse when the row is gone from the Host's current
+        // list too; otherwise the tap used to be dropped silently and the
+        // next send created a new conversation.
+        final inScope = ref.read(drawerScopeProvider)?.sessions.any((s) => s.sessionId == id) == true;
+        final listed = ref.read(sessionsProvider).value?.any((s) => s.sessionId == id) == true;
+        if (!inScope && !listed) return;
         ref.read(currentSessionProvider.notifier).select(id);
         onClose();
       },

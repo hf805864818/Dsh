@@ -138,10 +138,9 @@ void main() {
             ChatHarness(session: fullTarget ? 's1' : null, states: {'s1': const ChatState(loading: false)}),
             operatingSystem: platform,
           );
-          final held = Uint8List(maxFileBytes);
           container.read(draftStoreProvider.notifier).save(fullTarget ? 'new' : 's1', 'saved draft', [
-            DraftAttachment(name: 'first.bin', bytes: held),
-            DraftAttachment(name: 'second.bin', bytes: held),
+            DraftAttachment(name: 'first.bin', size: maxFileBytes),
+            DraftAttachment(name: 'second.bin', size: maxFileBytes),
           ]);
           container.read(currentSessionProvider.notifier).select('s1');
           await pumpFrames(tester);

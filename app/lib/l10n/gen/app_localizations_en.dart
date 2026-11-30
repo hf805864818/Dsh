@@ -23468,7 +23468,7 @@ class L10nEn extends L10n {
 
   @override
   String stateAttachmentFileLimit(String name) {
-    return 'File “$name” exceeds 200 MB';
+    return 'File “$name” exceeds 2 GB';
   }
 
   @override

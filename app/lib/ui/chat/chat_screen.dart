@@ -181,7 +181,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _scheduleInteraction();
+    if (state == AppLifecycleState.resumed) {
+      _scheduleInteraction();
+    } else {
+      // Leaving the app (or losing it to another window) must not leave the
+      // keyboard up behind the next app; iOS keeps the first responder until
+      // the text input is detached.
+      _focus.unfocus();
+      FocusManager.instance.primaryFocus?.unfocus();
+      SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+    }
   }
 
   @override
@@ -570,6 +579,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
   /// picks then fail to apply and null comes back.
   Future<String?> _ensureSession({required bool Function() isCurrent, void Function(String id)? onCreated}) async {
     if (!isCurrent()) return null;
+    // A cold start restores the last conversation asynchronously. Sending
+    // before that lands used to see null and create a brand-new session;
+    // wait for the restore (bounded: an unreachable Host still gets to send).
+    try {
+      await ref.read(currentSessionProvider.notifier).ready.timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      // No saved selection, or preferences are slow: continue.
+    }
+    if (!isCurrent()) return null;
     final current = ref.read(currentSessionProvider);
     if (current != null) {
       // A session made on the new-chat screen may still owe its picks (a
@@ -745,6 +763,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         return;
       }
     }
+
+    // A send is a commit: put the keyboard away now instead of leaving it
+    // over the conversation while the request runs.
+    _focus.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
 
     final sessionId = await _ensureSession(isCurrent: ownsDraft);
     if (sessionId == null || !ownsDraft() || _draftKey != sessionId) return;
@@ -1470,6 +1494,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
         final drafts = _drafts;
         final quote = ref.read(composerQuoteProvider)[_draftKey];
         bool ownsDraft() => identical(_draftScope, scope) && _sameConnection(client, generation);
+        // A send is a commit: put the keyboard away now instead of leaving it
+        // over the conversation while the request runs.
+        _focus.unfocus();
+        FocusManager.instance.primaryFocus?.unfocus();
+        SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+
         final sessionId = await _ensureSession(isCurrent: ownsDraft);
         if (sessionId == null ||
             !ownsDraft() ||

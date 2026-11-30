@@ -86,8 +86,8 @@ void main() {
     expect(utf8.decode(result.attachments.first.bytes), '第一份');
     expect(utf8.decode(result.attachments.last.bytes), 'second');
     final args = calls.first.arguments as Map;
-    expect(args['maxFileBytes'], 200 * 1024 * 1024);
-    expect(args['maxTotalBytes'], 400 * 1024 * 1024);
+    expect(args['maxFileBytes'], 2 * 1000 * 1000 * 1000);
+    expect(args['maxTotalBytes'], 2 * 1000 * 1000 * 1000);
     expect(args['maxImageBytes'], 20 * 1024 * 1024);
     expect(args['limit'], 9);
     await released();

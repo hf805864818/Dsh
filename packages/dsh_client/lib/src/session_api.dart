@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
@@ -507,6 +508,48 @@ class DshClient {
       }),
     );
     return FileReceipt(asString(value['receiptId']) ?? '', FileAttachment.fromJson(value['file']));
+  }
+
+  /// Stages a file from disk without reading it into memory. Only the Host's
+  /// raw-byte route can do this; a carrier without HTTP has no streaming path.
+  Future<FileReceipt> uploadFilePath(String sessionId, String filePath, {String? name}) async {
+    final carrier = this.carrier;
+    if (carrier is! DshHttpCarrier) {
+      throw const DshProtocolException(
+        'This carrier has no streaming file upload; the file cannot be staged without buffering it',
+      );
+    }
+    final file = File(filePath);
+    final length = await file.length();
+    final response = await carrier.connection.postStream(
+      _fileUploadBinaryPath,
+      file.openRead(),
+      contentLength: length,
+      query: {'sessionId': sessionId, 'name': ?name},
+      followRedirects: false,
+      maxResponseBytes: 64 * 1024,
+      timeout: const Duration(minutes: 30),
+    );
+    if (response.statusCode == 404) {
+      _streamedUploadMissing = true;
+      throw const DshProtocolException('Host has no streaming file upload route; a file this large cannot be staged inline');
+    }
+    if (response.statusCode != 200) {
+      throw DshHttpException(
+        response.statusCode,
+        httpRpcStatusMessage(response.statusCode, 'session/uploadFileBinary'),
+        body: response.text,
+      );
+    }
+    final decoded = asMap(tryDecodeJson(response.text));
+    if (decoded == null) throw const DshProtocolException('session/uploadFileBinary: invalid response');
+    if (decoded['ok'] != true) throw DshRemoteException.fromJson(decoded['error']);
+    final value = asMapOrEmpty(decoded['value']);
+    final receiptId = asString(value['receiptId']);
+    if (receiptId == null || receiptId.isEmpty) {
+      throw const DshProtocolException('session/uploadFileBinary: no receipt');
+    }
+    return FileReceipt(receiptId, FileAttachment.fromJson(value['file']));
   }
 
   /// The streamed route's receipt, or null when this carrier or Host lacks it.

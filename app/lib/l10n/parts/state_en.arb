@@ -332,7 +332,7 @@
   "statePetChatsQuestion": "{count, plural, =1{1 chat needs your answer} other{{count} chats need your answer}}",
   "stateAttachmentEmpty": "“{name}” is empty",
   "stateAttachmentImageLimit": "Image “{name}” exceeds 20 MB",
-  "stateAttachmentFileLimit": "File “{name}” exceeds 200 MB",
+  "stateAttachmentFileLimit": "File “{name}” exceeds 2 GB",
   "stateAttachmentTotalLimit": "Attachments exceed 400 MB in total",
   "stateBotFinished": "{name} finished working",
   "stateBotQuestion": "{name} asks: {text}",

@@ -40917,7 +40917,7 @@ abstract class L10n {
   /// No description provided for @stateAttachmentFileLimit.
   ///
   /// In zh, this message translates to:
-  /// **'文件「{name}」超过 200 MB'**
+  /// **'文件「{name}」超过 2 GB'**
   String stateAttachmentFileLimit(String name);
 
   /// No description provided for @stateAttachmentTotalLimit.
