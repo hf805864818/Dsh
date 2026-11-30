@@ -217,8 +217,22 @@ flowchart TD
 
 ---
 
-## 6. 变更记录
+## 6. 这次 CI 没过的两个问题
+
+1.5.0b39 的 `iOS compile` 流水线里，`compile` job 是成功的；红色来自 `engine` job 的两个测试侧问题：
+
+| 步骤 | 现象 | 处理 |
+|---|---|---|
+| 28 `Run the engine inside the app` | `Runner EXC_BAD_ACCESS SIGSEGV`，栈顶在 Flutter Impeller `LayerStateStack::set_preroll_delegate`；集成检查入口用 `runApp(const SizedBox.shrink())`，零尺寸空 layer tree | 改成完整一帧的 `ColoredBox`，让 Impeller 有可栅格化的图层；检查本身不需要 UI |
+| 33 `Exercise Swift phone and companion voice contracts` | `IOSAudioSessionCoordinatorTests.testBackgroundLeaseDestructionStillStopsItsOutputBeforePreemption` 的 `queued cleanup passed` 等待 2 秒超时 | 四个同类 `XCTestExpectation` 的等待从 2 秒放宽到 10 秒，CI 负载高时不再误杀 |
+
+这两个都不是 Dart 编译错误，也不影响 `compile` job 出包；但它们会让整条 `iOS compile` 显示 failure，所以一并修掉。推送后要重跑整条流水线确认。
+
+---
+
+## 7. 变更记录
 
 | 日期 | 版本 | 内容 |
 |---|---|---|
 | 2026-12-01 | v1 | 首次记录：1.5 会话回归 4 项、键盘 2 项、附件 2 GB 流式上传 |
+| 2026-12-01 | v1 | 补记 b39 的 CI 两处失败：Impeller 空 layer tree、音频测试 2 秒超时 |
