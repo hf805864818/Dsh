@@ -329,6 +329,8 @@ void main() {
       expect(inCard('天气', '适配 DSH Go'), findsOneWidget);
       expect(inCard('天气', '中风险'), findsOneWidget);
       expect(inCard('原生助手', '高风险'), findsOneWidget);
+      // The card may sit below the fold now that 破小鸭 is above the sections.
+      await tester.scrollUntilVisible(card('天气'), 200, scrollable: page);
       // The tags' colours: amber for medium, red for high.
       final colors = DshColors.of(tester.element(card('天气')));
       Color fill(String text) {

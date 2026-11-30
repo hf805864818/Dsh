@@ -107,6 +107,9 @@ Future<RestartBridge> installAndOfferRestart(
   final container = ProviderScope.containerOf(tester.element(find.byType(PluginsScreen)));
   expect(container.read(localRuntimeProvider).status.phase, RuntimePhase.running);
   final card = find.widgetWithText(MarketCard, 'novel-writer');
+  // The 破小鸭 group above pushes this card below the fold; the list is lazy.
+  final page = find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first;
+  await tester.scrollUntilVisible(card, 200, scrollable: page);
   await tester.tap(find.descendant(of: card, matching: find.byType(PluginInstallButton)));
   await tester.pumpAndSettle();
   await tester.tap(find.widgetWithText(FilledButton, '安装到本机').last);
