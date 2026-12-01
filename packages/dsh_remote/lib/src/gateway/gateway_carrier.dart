@@ -183,7 +183,6 @@ class GatewayCarrier implements DshCarrier {
 
       case 'session/rename':
         final request = asGatewayMap(args['request']) ?? args;
-        final sessionId = _sessionIdOf(request);
         final title = gatewayString(request, 'title') ?? gatewayString(request, 'name');
         final frame = await _client.request(
           GatewayRequest.sessionRename,
@@ -216,7 +215,7 @@ class GatewayCarrier implements DshCarrier {
         }
         await _client.request(
           GatewayRequest.sessionCancel,
-          params: <String, Object?>{'sessionId': ?sessionId},
+          params: <String, Object?>{'sessionId': sessionId},
           expect: <String>{GatewayKind.sessionCancelled},
           timeout: _or(timeout),
         );
@@ -242,7 +241,7 @@ class GatewayCarrier implements DshCarrier {
         } else {
           _archived.add(sessionId);
         }
-        _emitArchived();
+        _notifyArchived();
         return <String, Object?>{'archivedSessionIds': _archived.toList()};
 
       case 'session/search':
@@ -753,6 +752,8 @@ class GatewayCarrier implements DshCarrier {
   Future<DshMuxLink> openLink(MuxOptions options) async {
     final link = _GatewayMuxLink(_client, _sessionCache, _pendingRequests, _archived, _archiveState,
         snapshots: snapshots, cacheOpeningFrames: cacheOpeningFrames);
+    _activeLinks.removeWhere((entry) => entry.isClosed);
+    _activeLinks.add(link);
     link.start(onFrame: (_) {}, onLost: (_, _) {});
     return link;
   }
@@ -763,6 +764,10 @@ class GatewayCarrier implements DshCarrier {
   /// Sessions the Host has archived; session/list drops them.
   final Set<String> _archived = <String>{};
   final _archiveState = _GatewayArchiveState();
+
+  /// Links created by [openLink] that are still alive. Archive changes are
+  /// link-side (workspace streams live there), so request paths forward them.
+  final List<_GatewayMuxLink> _activeLinks = <_GatewayMuxLink>[];
 
   /// Requests the Host is waiting on, keyed by the id DSH answers with (the
   /// gateway's own `rpcId`).
@@ -797,6 +802,15 @@ class GatewayCarrier implements DshCarrier {
       if (entry.question && (sessionId == null || entry.sessionId == sessionId)) return entry;
     }
     return null;
+  }
+
+  /// Emission lives on the mux link; a request path has no streams of its
+  /// own, so every still-open link forwards the archive update itself.
+  void _notifyArchived() {
+    _activeLinks.removeWhere((link) => link.isClosed);
+    for (final link in _activeLinks.toList(growable: false)) {
+      link.noteArchived();
+    }
   }
 
   static Duration _or(Duration? timeout) => timeout ?? const Duration(seconds: 30);
@@ -1007,6 +1021,12 @@ class _GatewayMuxLink implements DshMuxLink {
     }
   }
 
+  bool get isClosed => _closed;
+
+  /// The carrier archives from a request path (workspace/archiveSession)
+  /// outside this push pump; forward the emission to our workspace streams.
+  void noteArchived() => _emitArchived();
+
   void _emitArchived() {
     if (!_archiveState.known) return;
     for (final streamId in _workspaceStreams.toList(growable: false)) {
@@ -1205,8 +1225,7 @@ class _GatewayMuxLink implements DshMuxLink {
     if (!_isFollowing(streamId, sessionId, generation) || !_snapshotSent.add(streamId)) return;
     final events = frame['records'] is List
         ? [
-            for (final record in asGatewayMaps(frame['records']))
-              if (asGatewayMap(record['event']) case final event?) event,
+            for (final record in asGatewayMaps(frame['records'])) ?asGatewayMap(record['event']),
           ]
         : GatewayClient.historyEvents(frame);
     var cursor = gatewayInt(frame, 'cursor') ?? -1;

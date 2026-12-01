@@ -368,8 +368,9 @@ Map<String, String> parseDpkgStatusText(String text) {
 /// 所有读到的数据库合并（jbroot 优先），避免系统库把 jbroot 的包盖掉。
 class DpkgStatusReader {
   DpkgStatusReader({Future<List<String>> Function()? pathScanner, DateTime Function()? clock})
-      : _pathScanner = pathScanner,
-        _clock = clock ?? DateTime.now;
+      : this._(pathScanner, clock);
+
+  DpkgStatusReader._(this._pathScanner, DateTime? clock) : _clock = clock ?? DateTime.now;
 
   static const _rescanInterval = Duration(seconds: 5);
   final Future<List<String>> Function()? _pathScanner;
