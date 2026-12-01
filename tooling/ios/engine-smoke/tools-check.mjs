@@ -54,8 +54,8 @@ const files = shareRows.filter((row) => row.name === 'file-collection');
 const total = shareRows.filter((row) => row.name === 'total-byte-limit');
 if (shareRows.length !== 2 || files.length !== 1 || files[0].files !== 9
   || files[0].uniqueNames !== 9 || JSON.stringify(files[0].skipped) !== '["too_large","too_many"]'
-  || total.length !== 1 || total[0].files !== 2 || total[0].bytes !== 400 * 1024 * 1024
-  || JSON.stringify(total[0].skipped) !== '["too_large"]') {
+  || total.length !== 1 || total[0].files !== 1 || total[0].bytes !== 2 * 1000 * 1000 * 1000
+  || JSON.stringify(total[0].skipped) !== '["too_large","too_large"]') {
   problems.push('share: missing or incorrect collection result');
 }
 const lines = [];

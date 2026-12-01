@@ -207,7 +207,7 @@ final class NativeToolsTests: XCTestCase {
     let large = root.appendingPathComponent("large.bin")
     XCTAssertTrue(manager.createFile(atPath: large.path, contents: nil))
     let handle = try FileHandle(forWritingTo: large)
-    try handle.truncate(atOffset: 200 * 1024 * 1024 + 1)
+    try handle.truncate(atOffset: 2 * 1000 * 1000 * 1000 + 1)
     try handle.close()
 
     func provider(_ url: URL, name: String) -> NSItemProvider {
@@ -263,7 +263,7 @@ final class NativeToolsTests: XCTestCase {
     let source = root.appendingPathComponent("boundary.bin")
     XCTAssertTrue(manager.createFile(atPath: source.path, contents: nil))
     let handle = try FileHandle(forWritingTo: source)
-    try handle.truncate(atOffset: 200 * 1024 * 1024)
+    try handle.truncate(atOffset: 2 * 1000 * 1000 * 1000)
     try handle.close()
     let small = root.appendingPathComponent("one.bin")
     try Data([42]).write(to: small)
@@ -290,16 +290,16 @@ final class NativeToolsTests: XCTestCase {
     let folder = try XCTUnwrap(folders.first)
     let manifest = try JSONDecoder().decode(ShareInbox.Manifest.self,
       from: Data(contentsOf: folder.appendingPathComponent(ShareInbox.manifestName)))
-    XCTAssertEqual(manifest.files.count, 2)
-    XCTAssertEqual(manifest.skipped.map(\.reason), ["too_large"])
+    XCTAssertEqual(manifest.files.count, 1)
+    XCTAssertEqual(manifest.skipped.map(\.reason), ["too_large", "too_large"])
     var total: Int64 = 0
     for file in manifest.files {
       let size = try manager.attributesOfItem(atPath: folder.appendingPathComponent(file.name).path)[.size] as? Int64
-      XCTAssertEqual(size, 200 * 1024 * 1024)
+      XCTAssertEqual(size, 2 * 1000 * 1000 * 1000)
       total += size ?? 0
     }
     try note(["group": "share", "name": "total-byte-limit", "args": [String: String](), "expect": "ok", "isError": false,
-      "text": "two boundary-sized files, one byte beyond total refused", "ms": 0,
+      "text": "one boundary-sized file, the next and a small file refused by total", "ms": 0,
       "files": manifest.files.count, "bytes": total, "skipped": manifest.skipped.map(\.reason)])
   }
 
