@@ -370,7 +370,7 @@ class DpkgStatusReader {
   DpkgStatusReader({Future<List<String>> Function()? pathScanner, DateTime Function()? clock})
       : this._(pathScanner, clock);
 
-  DpkgStatusReader._(this._pathScanner, DateTime? clock) : _clock = clock ?? DateTime.now;
+  DpkgStatusReader._(this._pathScanner, DateTime Function()? clock) : _clock = clock ?? DateTime.now;
 
   static const _rescanInterval = Duration(seconds: 5);
   final Future<List<String>> Function()? _pathScanner;
