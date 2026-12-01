@@ -14,7 +14,8 @@ import 'package:flutter/widgets.dart';
 const _runtime = MethodChannel('dsh/runtime');
 const _events = EventChannel('dsh/runtime/events');
 
-final _reports = File('${Directory.systemTemp.path}/dsh-app-check.jsonl');
+final _reportDir = Platform.environment['DSH_APP_CHECK_DIR'] ?? Directory.systemTemp.path;
+final _reports = File('$_reportDir/dsh-app-check.jsonl');
 final _client = HttpClient();
 const _toolMarker = 'iOS lifecycle tool fixture';
 
@@ -207,7 +208,8 @@ Future<void> _check() async {
   });
   final workspace = '$root/root/workspace';
   await File('$workspace/ios-app-check.txt').writeAsString(_toolMarker);
-  final modelUrl = await File('${_reports.parent.path}/dsh-app-check-model-url').readAsString();
+  final modelUrl = Platform.environment['DSH_APP_CHECK_MODEL_URL'] ??
+      await File('${_reports.parent.path}/dsh-app-check-model-url').readAsString();
   final client = await DshClient.connect(baseUri: Uri.parse(firstUrl), token: firstToken);
   late final String sessionId;
   const provider = 'custom-ios-app-check';

@@ -531,9 +531,16 @@ jobs:
         run: |
           (
             cd app
+            # An incremental build can keep the previous entrypoint in
+            # App.framework; this target must be what the bundle runs.
+            rm -rf build .dart_tool/flutter_build
             if [[ "${{ inputs.regression_only }}" == "true" ]]; then export FLUTTER_XCODE_ARCHS=arm64; fi
             bash ../tooling/ios/build.sh --simulator --debug -t integration_test/ios_engine_check.dart
           )
+          if ! grep -R -a -q 'DSH_APP_CHECK' app/build/ios/iphonesimulator/Runner.app; then
+            echo '::error title=engine entrypoint::the integration test is not in Runner.app'
+            exit 1
+          fi
           node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
           "$node" tooling/ios/engine-smoke/app-check.mjs --simulator "$DSH_SIMULATOR"             --app app/build/ios/iphonesimulator/Runner.app --mode engine
 

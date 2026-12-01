@@ -202,7 +202,7 @@ const modelConfig = join(appTemp, 'dsh-app-check-model-url');
 rmSync(reports, { force: true });
 const model = await startFakeModel('.');
 writeFileSync(modelConfig, model.baseURL);
-const pid = launch();
+const pid = launch({ SIMCTL_CHILD_DSH_APP_CHECK_DIR: appTemp, SIMCTL_CHILD_DSH_APP_CHECK_MODEL_URL: model.baseURL });
 console.log(`launched as ${pid}`);
 
 const steps = [];
