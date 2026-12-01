@@ -159,6 +159,8 @@ jobs:
         run: bash ../tooling/ios/build.sh --release --no-codesign
 
   engine:
+    needs: compile
+    if: ${{ always() && (inputs.regression_only || needs.compile.result == 'success') }}
     runs-on: macos-26
     timeout-minutes: 120
     defaults:
