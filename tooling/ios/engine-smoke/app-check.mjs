@@ -210,9 +210,15 @@ let lastStepAt = Date.now();
 let last = null;
 while (!last) {
   await new Promise((done) => setTimeout(done, 1000));
-  const text = existsSync(reports) ? readFileSync(reports, 'utf8') : '';
+  const fileText = existsSync(reports) ? readFileSync(reports, 'utf8') : '';
+  const stdoutText = existsSync(stdoutFile) ? readFileSync(stdoutFile, 'utf8') : '';
+  const seenLines = new Set(fileText.split('\n').filter(Boolean));
+  for (const line of stdoutText.split('\n')) {
+    const marked = line.startsWith('DSH_APP_CHECK ') ? line.slice('DSH_APP_CHECK '.length) : null;
+    if (marked && !seenLines.has(marked)) seenLines.add(marked);
+  }
   // Only whole lines: the last one may still be being written.
-  const lines = text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean);
+  const lines = [...seenLines];
   for (const line of lines.slice(steps.length)) {
     const step = JSON.parse(line);
     steps.push(step);

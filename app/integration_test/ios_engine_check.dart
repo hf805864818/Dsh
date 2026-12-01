@@ -18,8 +18,17 @@ final _reports = File('${Directory.systemTemp.path}/dsh-app-check.jsonl');
 final _client = HttpClient();
 const _toolMarker = 'iOS lifecycle tool fixture';
 
-Future<void> _report(String step, Map<String, Object?> data) =>
-    _reports.writeAsString('${jsonEncode({'step': step, ...data})}\n', mode: FileMode.append, flush: true);
+Future<void> _report(String step, Map<String, Object?> data) async {
+  final line = jsonEncode({'step': step, ...data});
+  // The file is the primary channel; stdout is the fallback when a new iOS
+  // runtime gives the app a temporary directory the Mac side cannot see.
+  print('DSH_APP_CHECK $line');
+  try {
+    await _reports.writeAsString('$line\n', mode: FileMode.append, flush: true);
+  } on Object {
+    // The harness still gets the line from stdout.
+  }
+}
 
 /// A channel that never answers has to end in a report, not in a check that waits forever.
 Future<T> _answer<T>(String method, Future<T> call, [Duration limit = const Duration(seconds: 90)]) =>
