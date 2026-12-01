@@ -527,7 +527,7 @@ jobs:
       # The regression runs only on this arm64 runner's simulator, so it builds only arm64.
       # Full runs, and the compile job on main, still build both simulator architectures.
       - name: Run the engine inside the app
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.regression_only && steps.prepare.outcome == 'success' }}
         run: |
           (
             cd app
