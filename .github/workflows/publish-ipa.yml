@@ -49,6 +49,18 @@ jobs:
         id: check
         run: |
           set -euo pipefail
+          engine=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+                      --jq '[.jobs[] | select(.name == "engine")] | first | .conclusion // "missing"')
+          echo "engine job conclusion: $engine"
+          # A newer push cancels the engine job at any point, including after a
+          # successful archive but before its artifact upload; that is the
+          # concurrency group's intended behaviour, not a publishing failure.
+          # Checking before the archive step covers that whole cancel window.
+          if [ "$engine" = "cancelled" ]; then
+            echo "::notice title=publish::engine was cancelled, nothing to publish"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           compile=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
                       --jq '[.jobs[] | select(.name == "compile")] | first | .conclusion // "missing"')
           echo "compile job conclusion: $compile"
@@ -63,6 +75,13 @@ jobs:
             echo "::error title=publish::the compile job ended as '$compile', nothing to publish"
             exit 1
           fi
+          archive=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+                      --jq '[.jobs[] | select(.name == "engine") | .steps[] | select(.name == "Archive as for TestFlight, and look inside")] | first | .conclusion // "missing"')
+          echo "archive step conclusion: $archive"
+          if [ "$archive" != "success" ]; then
+            echo "::error title=publish::the IPA archive step ended as '$archive', nothing to publish"
+            exit 1
+          fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
 
       - name: Find the unsigned IPA artifact
@@ -73,9 +92,8 @@ jobs:
           id=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
                  --jq '[.artifacts[] | select(.name == "ios-unsigned-ipa")] | first | .id // empty')
           if [ -z "$id" ]; then
-            echo "::warning title=publish::that run has no ios-unsigned-ipa artifact"
-            echo "found=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "::error title=publish::the successful archive has no ios-unsigned-ipa artifact"
+            exit 1
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "found=true" >> "$GITHUB_OUTPUT"

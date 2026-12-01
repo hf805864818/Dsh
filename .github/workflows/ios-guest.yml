@@ -120,7 +120,18 @@ jobs:
         run: |
           device="$(bash tooling/ios/build-ish.sh --cache-key iphoneos)"
           simulator="$(bash tooling/ios/build-ish.sh --cache-key iphonesimulator)"
-          key="$(printf '%s\n%s\n' "$device" "$simulator" | shasum -a 256 | cut -d' ' -f1)"
+          # The guest owner links the prepared NodeMobile and its headers;
+          # leaving them out of the key made a runtime bump rebuild every run
+          # while the old cache hit kept stale guest frameworks from resaving.
+          node_bins="$(cat \
+            app/ios/Engine/NodeMobile.xcframework/ios-arm64/NodeMobile.framework/NodeMobile \
+            app/ios/Engine/NodeMobile.xcframework/ios-arm64-simulator/NodeMobile.framework/NodeMobile \
+            | shasum -a 256 | cut -d' ' -f1)"
+          node_headers="$(find app/ios/Engine/include/node -type f | LC_ALL=C sort |
+            while IFS= read -r file; do printf '%s\n' "${file#app/ios/Engine/}"; cat "$file"; done |
+            shasum -a 256 | cut -d' ' -f1)"
+          key="$(printf '%s\n%s\n%s\n%s\n' "$device" "$simulator" "$node_bins" "$node_headers" |
+            shasum -a 256 | cut -d' ' -f1)"
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Restore the iSH frameworks and fixed source archive
@@ -131,7 +142,7 @@ jobs:
             app/ios/Engine/ish-cache
             app/ios/Engine/build/iphoneos/guest
             app/ios/Engine/build/iphonesimulator/guest
-          key: ${{ runner.os }}-ish-${{ steps.ish-inputs.outputs.key }}
+          key: ${{ runner.os }}-ish-${{ steps.ish-inputs.outputs.key }}-${{ hashFiles('tooling/ios/prepare-engine.sh') }}
 
       - name: Compile iSH and its N-API owner for the simulator and device
         id: ish-build

@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 
 import 'package:dsh_client/dsh_client.dart';
+import 'package:dsh_remote/gateway.dart' show GatewayCarrier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -310,20 +311,27 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     // Widget tests use a fake clock; a 5 s timeout on a stream that never
     // emits would outlive the test. Their fixtures deliver the baseline.
     if (isFlutterTestMode) return Future.value();
+    final carrier = client.carrier;
+    if (carrier is GatewayCarrier && carrier.archiveKnown) {
+      _archived = carrier.archivedSessionIds;
+      _archivedKnown = true;
+      _archivedSyncedAt = DateTime.now();
+      return Future.value();
+    }
     if (_archivedRead case final pending?) return pending;
     if (_archivedKnown &&
         _archivedSyncedAt != null &&
         DateTime.now().difference(_archivedSyncedAt!) < const Duration(minutes: 2)) {
       return Future.value();
     }
-    final future = _readArchivedSnapshot(client);
+    final future = _readArchivedSnapshot(client, _host);
     _archivedRead = future;
     return future.whenComplete(() {
       if (identical(_archivedRead, future)) _archivedRead = null;
     });
   }
 
-  Future<void> _readArchivedSnapshot(DshClient client) async {
+  Future<void> _readArchivedSnapshot(DshClient client, HostRef? hostAtStart) async {
     try {
       final update = await client
           .watchWorkspaces()
@@ -331,7 +339,7 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
             (u) => u is WorkspaceBaseline || u is WorkspaceArchivedUpdate || workspaceReplaceFrame(u) != null,
           )
           .timeout(const Duration(seconds: 5));
-      if (!ref.mounted || _host != ref.read(activeHostProvider)) return;
+      if (!ref.mounted || _host != hostAtStart || _host != ref.read(activeHostProvider)) return;
       final full = update is WorkspaceBaseline ? update : workspaceReplaceFrame(update);
       final ids = full?.archivedSessionIds ??
           switch (update) {

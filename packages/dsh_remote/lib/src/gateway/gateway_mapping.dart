@@ -7,6 +7,38 @@
 /// asserted without a Host.
 library;
 
+/// Resolves a DSH session address from flat and `{request: {...}}` RPC payloads.
+String? sessionAddressId(Map<String, Object?> args) {
+  final request = _map(args['request']) ?? args;
+  final address = _map(request['address']);
+  return _string(address?['sessionId']) ?? _string(address?['id']) ?? _string(request['sessionId']);
+}
+
+/// Adapts nested DSH RPC arguments to gateway rename/archive/search/attachment params.
+Map<String, Object?> sessionActionParams(Map<String, Object?> args, String action) {
+  final request = _map(args['request']) ?? args;
+  final sessionId = sessionAddressId(args);
+  return switch (action) {
+    'rename' => <String, Object?>{
+        'sessionId': ?sessionId,
+        'title': ?(_string(request['title']) ?? _string(request['name'])),
+      },
+    'archive' => <String, Object?>{
+        'sessionId': ?sessionId,
+        if (request['stopActivity'] is bool) 'stopActivity': request['stopActivity'],
+      },
+    'search' => <String, Object?>{
+        'query': _string(request['query']) ?? _string(request['text']) ?? '',
+      },
+    'attachment' => <String, Object?>{
+        'sessionId': ?sessionId,
+        'attachmentId': ?(_string(request['attachmentId']) ?? _string(request['id'])),
+        if (request['attachment'] != null) 'attachment': request['attachment'],
+      },
+    _ => throw ArgumentError.value(action, 'action'),
+  };
+}
+
 /// Splits DSH's `session/prompt` payload into the gateway's `message` params.
 ///
 /// DSH sends `request.content` parts — text, images, file receipts — plus

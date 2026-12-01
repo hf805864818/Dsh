@@ -535,6 +535,7 @@ class _HostPackageCard extends ConsumerStatefulWidget {
 class _HostPackageCardState extends ConsumerState<_HostPackageCard> {
   bool _busy = false;
   bool _waiting = false;
+  int _pollGeneration = 0;
 
   /// 正在试的下载源，形如 `ghfast.top（2/5）`；直连失败时用户能看到它在换源。
   String? _source;
@@ -556,12 +557,16 @@ class _HostPackageCardState extends ConsumerState<_HostPackageCard> {
   );
 
   Future<void> _get() async {
-    if (_busy || _waiting || _state.status == HostPackageStatus.installed) return;
+    if (_busy || _state.status == HostPackageStatus.installed) return;
+    // Re-sharing is allowed: returning from the share sheet is not proof of installation.
+    _pollGeneration++;
+    _waiting = false;
     setState(() => _busy = true);
     try {
       final bytes = await _download();
-      // 文件名带版本：Sileo 按文件名缓存，同名会让它拿旧包当新包。
-      final file = File('${Directory.systemTemp.path}/${widget.package.id}_${widget.package.version}.deb');
+      // 每次分享使用不同路径，重新获取不会复写安装器仍在读取的文件。
+      final stamp = DateTime.now().microsecondsSinceEpoch;
+      final file = File('${Directory.systemTemp.path}/${widget.package.id}_${widget.package.version}_$stamp.deb');
       await _removeStaleDownloads();
       await file.writeAsBytes(bytes, flush: true);
       if (!mounted) return;
@@ -578,7 +583,7 @@ class _HostPackageCardState extends ConsumerState<_HostPackageCard> {
         _waiting = true;
         _source = null;
       });
-      unawaited(_pollUntilInstalled());
+      unawaited(_pollUntilInstalled(++_pollGeneration));
     } catch (error) {
       if (!mounted) return;
       setState(() {
@@ -609,6 +614,8 @@ class _HostPackageCardState extends ConsumerState<_HostPackageCard> {
         final name = entity.path.split('/').last;
         if (!name.startsWith('${widget.package.id}_') || !name.endsWith('.deb')) continue;
         try {
+          final modified = await entity.stat().then((stat) => stat.modified);
+          if (DateTime.now().difference(modified) < const Duration(hours: 1)) continue;
           await entity.delete();
         } catch (_) {
           // 被 Sileo 占着就下次再删。
@@ -619,17 +626,17 @@ class _HostPackageCardState extends ConsumerState<_HostPackageCard> {
     }
   }
 
-  Future<void> _pollUntilInstalled() async {
+  Future<void> _pollUntilInstalled(int generation) async {
     // RootHide 转换 arm64→arm64e 可能 2-3 分钟；共享探针每 5 秒刷新一次。
     for (var i = 0; i < 120; i += 1) {
       await Future<void>.delayed(const Duration(seconds: 5));
-      if (!mounted) return;
+      if (!mounted || generation != _pollGeneration) return;
       if (_state.isInstalled) {
         setState(() => _waiting = false);
         return;
       }
     }
-    if (mounted) setState(() => _waiting = false);
+    if (mounted && generation == _pollGeneration) setState(() => _waiting = false);
   }
 
   String get _statusLine => switch (_state.status) {
@@ -789,12 +796,9 @@ class _HostPackageCardState extends ConsumerState<_HostPackageCard> {
     final installed = state.status == HostPackageStatus.installed;
     final outdated = state.status == HostPackageStatus.outdated;
     final orphaned = state.status == HostPackageStatus.orphaned;
-    final unknown = state.status == HostPackageStatus.unknown;
     final label = installed
         ? '已安装'
-        : unknown
-        ? '待确认'
-        : (_busy ? '下载中' : (_waiting ? '安装中' : (outdated ? '更新' : '获取')));
+        : (_busy ? '下载中' : (_waiting ? '重新获取' : (outdated ? '更新' : '获取')));
     final subtitle = switch (state.status) {
       HostPackageStatus.installed => '${package.subtitle} · 版本 ${state.installedVersion}',
       HostPackageStatus.outdated => '${package.subtitle} · 已装 ${state.installedVersion}，最新 ${package.version}',
@@ -835,7 +839,7 @@ class _HostPackageCardState extends ConsumerState<_HostPackageCard> {
             label: label,
             busy: _busy,
             installed: installed,
-            onPressed: (installed || unknown || _busy || _waiting) ? null : _get,
+            onPressed: (installed || _busy) ? null : _get,
           ),
           onTap: _guide,
         ),

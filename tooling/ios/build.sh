@@ -13,6 +13,7 @@ if ! bash "$ROOT/tooling/ios/build-phone-self-runner.sh"; then
 fi
 
 log="$(mktemp)"
+if [[ "${DSH_FLUTTER_NO_PUB:-0}" == 1 ]]; then set -- --no-pub "$@"; fi
 flutter build ios "$@" 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 if [ "$status" -ne 0 ]; then

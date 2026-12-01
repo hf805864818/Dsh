@@ -32,6 +32,7 @@ HOST_PACKAGES = os.path.join(REPO, "app", "lib", "state", "host_packages.dart")
 MARKET_TAB = os.path.join(REPO, "app", "lib", "ui", "plugins", "market_tab.dart")
 BUILD = os.path.join(HERE, "build-deb.py")
 SOURCE = os.path.join(HERE, "hosthelper.c")
+BINARY = os.path.join(HERE, "hosthelper")
 POSTINST = os.path.join(HERE, "postinst.sh")
 
 PROXIES = [
@@ -199,6 +200,11 @@ def main():
             fail(f"binary mode is {oct(member.mode & 0o777)}, not 0755")
         if version.encode() not in payload:
             fail(f"binary does not contain version {version}")
+        try:
+            if payload != open(BINARY, "rb").read():
+                fail("deb binary differs from the rebuilt hosthelper")
+        except OSError as error:
+            fail(f"rebuilt hosthelper unreadable: {error}")
 
     if "${JB#/rootfs}" not in postinst_text:
         fail("postinst does not strip /rootfs")

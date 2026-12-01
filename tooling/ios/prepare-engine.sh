@@ -94,11 +94,31 @@ if [[ ! -e "$PROCESS/node_modules" ]]; then
   ln -s "$STEP/inputs/process/node_modules" "$PROCESS/node_modules"
   LINKED="$PROCESS/node_modules"
 fi
-cleanup() {
-  [[ -n "$LINKED" ]] && rm -f "$LINKED"
+finalize() {
+  if [[ -n "$LINKED" ]]; then rm -f "$LINKED"; fi
   rm -rf "$STEP"
+  # $PREVIOUS lives outside $STEP on purpose: an interrupted migration must
+  # still find the last good Engine and its incremental caches.
+  if [[ -n "${PREVIOUS:-}" && -e "$PREVIOUS" ]]; then
+    if [[ ! -e "$OUT" ]]; then
+      mv "$PREVIOUS" "$OUT"
+    else
+      # The new Engine is in place; salvage caches the interrupted migration
+      # had not moved yet, then drop the backup.
+      for cached in build ish-cache; do
+        if [[ -e "$PREVIOUS/$cached" && ! -e "$OUT/$cached" ]]; then
+          mv "$PREVIOUS/$cached" "$OUT/$cached" || true
+        fi
+      done
+      rm -rf "$PREVIOUS"
+    fi
+  fi
 }
-trap cleanup EXIT
+trap finalize EXIT
+# Run the EXIT trap even on signals, so a Ctrl-C or TERM during the Engine
+# migration still restores the previous directory instead of deleting it.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 "$NODE" "$PROCESS/build-rg-regex.mjs" "$TOOLS" >/dev/null
 REGEX="$(find "$PROCESS/build" -name 're2js-unicode.mjs' | head -1)"
 
@@ -137,7 +157,32 @@ cp "$API"/*.h "$STAGE/addons/node-addon-api/"
 "$PYTHON" -I -B "$ROOT/runtime/ohos/host/generate-node-version.py" --output "$STAGE/include/dsh_node_version.h"
 touch "$STAGE/.ready"
 
-rm -rf "$OUT"
+# Keep verified native caches across a runtime refresh. Their own receipts
+# include the newly prepared NodeMobile and headers, so stale bytes cannot be
+# reused merely because a directory survived.
+PREVIOUS="$WORK/previous-engine.$$"
+rm -rf "$PREVIOUS"
+if [[ -e "$OUT" ]]; then mv "$OUT" "$PREVIOUS"; fi
 mkdir -p "$(dirname "$OUT")"
-mv "$STAGE" "$OUT"
+if ! mv "$STAGE" "$OUT"; then
+  if [[ -e "$PREVIOUS" ]]; then mv "$PREVIOUS" "$OUT"; fi
+  exit 1
+fi
+restore_previous() {
+  for cached in build ish-cache; do
+    if [[ -e "$OUT/$cached" && ! -e "$PREVIOUS/$cached" ]]; then
+      mv "$OUT/$cached" "$PREVIOUS/$cached" || true
+    fi
+  done
+  rm -rf "$OUT"
+  if [[ -e "$PREVIOUS" ]]; then mv "$PREVIOUS" "$OUT"; fi
+}
+for cached in build ish-cache; do
+  if [[ -e "$PREVIOUS/$cached" ]]; then
+    if ! mv "$PREVIOUS/$cached" "$OUT/$cached"; then
+      restore_previous
+      exit 1
+    fi
+  fi
+done
 printf 'Engine prepared in %s\n' "$OUT"

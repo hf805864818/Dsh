@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-11-30T08:12:06Z",
+  "updatedAt": "2026-12-01T12:33:39Z",
   "packages": [
     {
       "id": "dshgo-helper",
@@ -8,8 +8,8 @@
       "label": "DSH Go 全权限 Helper",
       "title": "权",
       "subtitle": "独立 root helper · 本地回环 · 一次安装",
-      "version": "1.1.8",
-      "url": "https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.8_iphoneos-arm64.deb",
+      "version": "1.1.9",
+      "url": "https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.9_iphoneos-arm64.deb",
       "host": "127.0.0.1",
       "port": 47921,
       "badges": [

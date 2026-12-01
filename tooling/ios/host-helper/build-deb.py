@@ -19,7 +19,7 @@ import sys
 import tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "1.1.8"
+VERSION = "1.1.9"
 PKG = "com.dshgo.hosthelper"
 ARCH = "iphoneos-arm64"
 BINARY = os.path.join(HERE, "hosthelper")

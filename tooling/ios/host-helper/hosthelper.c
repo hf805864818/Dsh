@@ -31,7 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "1.1.8"
+#define VERSION "1.1.9"
 #define BUNDLE_ID "io.github.ccch1mneyyy.dshgo"
 #define SOCKET_NAME "dshgo-helper.sock"
 // Loopback TCP rendezvous. iOS/App Sandbox denies connect() on Unix sockets
@@ -52,7 +52,7 @@ static char *g_jbroot = NULL;
 // The App can leave more than one data container behind across reinstalls, and
 // the widget has its own container. Bind every exact match so whichever
 // container the running App sees has a socket.
-#define MAX_CONTAINERS 8
+#define MAX_CONTAINERS 32
 static char *g_containers[MAX_CONTAINERS];
 static char *g_sockets[MAX_CONTAINERS];
 static int g_fds[MAX_CONTAINERS];
@@ -1397,6 +1397,14 @@ int main(void) {
         }
         if (!same_bound(paths, count)) {
             bind_all(paths, count);
+        } else {
+            // The App container may have lost its token while the socket stayed bound.
+            for (int i = 0; i < g_bound; i++) {
+                if (g_fds[i] < 0) continue;
+                char *token_path = xasprintf("%s/Library/Application Support/%s", g_containers[i], TOKEN_NAME);
+                if (token_path && access(token_path, F_OK) != 0) write_token(g_containers[i]);
+                free(token_path);
+            }
         }
         for (int i = 0; i < count; i++) free(paths[i]);
         if (g_bound == 0 && g_rendezvous_count == 0) {

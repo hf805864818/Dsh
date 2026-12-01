@@ -38,16 +38,41 @@ esac
 
 BUILT="$ENGINE/build/$PLATFORM_NAME"
 STAMP="$BUILT/.inputs"
-INPUTS="$(cat "$ROOT/runtime/ios/host/"* "$ROOT/runtime/ohos/host/publication_binding.cc" \
-  "$ROOT/app/ohos/entry/src/main/cpp/host_core.cpp" "$ROOT/app/ohos/entry/src/main/cpp/host_core.h" \
-  "$ROOT/tooling/ios/build-engine-native.sh" "$ROOT/tooling/ios/embed-engine.sh" | shasum -a 256)"
-if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$INPUTS" ] ||
-   [ ! -f "$BUILT/DshFlock.framework/DshFlock" ] ||
-   [ ! -f "$BUILT/DshRequireBuiltin.framework/DshRequireBuiltin" ]; then
+# Hash every file of each source tree the native build reads (relative path plus
+# content), not a hand-picked list: a new header such as lifecycle_state.h or
+# phone_state.h must rebuild, and a header the toolchain stops reading is only
+# ever an over-invalidation, never a stale reuse.
+INPUTS="$(
+  {
+    # The toolchain identity: same sources under a different Xcode/SDK/clang
+    # must rebuild, including on machines outside CI's pinned DEVELOPER_DIR.
+    printf '%s\n' "$(xcodebuild -version)" "$(xcrun --sdk "$PLATFORM_NAME" --show-sdk-version)"
+    "$(xcrun --sdk "$PLATFORM_NAME" --find clang++)" --version
+    for dir in "$ROOT/runtime/ios/host" "$ROOT/runtime/ohos/host" \
+               "$ROOT/app/ohos/entry/src/main/cpp" "$ENGINE/include" "$ENGINE/addons"; do
+      find "$dir" -type f | LC_ALL=C sort | while IFS= read -r file; do
+        printf '%s\n' "${file#$ROOT/}"
+        cat "$file"
+      done
+    done
+    cat "$ROOT/tooling/ios/build-engine-native.sh" "$ROOT/tooling/ios/embed-engine.sh" \
+      "$ENGINE/NodeMobile.xcframework/$SLICE/NodeMobile.framework/NodeMobile"
+  } | shasum -a 256
+)"
+# Reuse the cached build only when the complete product set matches the hashes
+# recorded with the inputs: a deleted binary or truncated plist must rebuild,
+# not just the two addon executables this stamp used to check.
+PRODUCTS="DshNodeHost.framework/DshNodeHost DshNodeHost.framework/Info.plist
+DshNodeHost.framework/worker-preload.cjs DshFlock.framework/DshFlock
+DshFlock.framework/Info.plist DshRequireBuiltin.framework/DshRequireBuiltin
+DshRequireBuiltin.framework/Info.plist"
+products() { (cd "$BUILT" && shasum -a 256 $PRODUCTS); }
+if [ ! -f "$STAMP" ] || [ "$(head -n 1 "$STAMP")" != "$INPUTS" ] ||
+   [ "$(tail -n +2 "$STAMP")" != "$(products)" ]; then
   # Xcode's environment selects its own SDK and target, which would override these.
   env -i PATH="$PATH" HOME="$HOME" DEVELOPER_DIR="${DEVELOPER_DIR:-}" \
     /bin/bash "$ROOT/tooling/ios/build-engine-native.sh" "$PLATFORM_NAME" "$BUILT"
-  printf '%s' "$INPUTS" >"$STAMP"
+  printf '%s\n%s\n' "$INPUTS" "$(products)" >"$STAMP"
 fi
 
 GUEST_BUILT="$BUILT/guest"

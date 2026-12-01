@@ -6,6 +6,30 @@ import 'package:test/test.dart';
 /// that left the device empty, a queue action the gateway rejected. These check
 /// the translation itself.
 void main() {
+  group('sessionAddressId', () {
+    test('unwraps the RPC request and address shapes', () {
+      expect(sessionAddressId(<String, Object?>{'request': <String, Object?>{'sessionId': 'old'}}), 'old');
+      expect(sessionAddressId(<String, Object?>{'request': <String, Object?>{'address': <String, Object?>{'sessionId': 'old'}}}), 'old');
+      expect(sessionAddressId(<String, Object?>{'sessionId': 'flat'}), 'flat');
+      expect(sessionAddressId(<String, Object?>{'request': <String, Object?>{}}), isNull);
+    });
+  });
+
+  group('sessionActionParams', () {
+    test('nested rename and archive keep the original session and flags', () {
+      expect(sessionActionParams({'request': {'sessionId': 'old', 'title': 'new'}}, 'rename'),
+          {'sessionId': 'old', 'title': 'new'});
+      expect(sessionActionParams({'request': {'sessionId': 'old', 'stopActivity': true}}, 'archive'),
+          {'sessionId': 'old', 'stopActivity': true});
+    });
+    test('nested search and attachment preserve their payloads', () {
+      expect(sessionActionParams({'request': {'query': 'hello'}}, 'search'), {'query': 'hello'});
+      final attachment = {'attachmentId': 'file', 'path': '/tmp/file'};
+      expect(sessionActionParams({'request': {'sessionId': 'old', 'attachment': attachment}}, 'attachment'),
+          {'sessionId': 'old', 'attachment': attachment});
+    });
+  });
+
   group('promptMessageParams', () {
     test('takes the text out of content parts and keeps the rest', () {
       final params = promptMessageParams(

@@ -367,23 +367,31 @@ Map<String, String> parseDpkgStatusText(String text) {
 /// 先找 `/var/containers/Bundle/Application/.jbroot-*`，再退回固定路径，并把
 /// 所有读到的数据库合并（jbroot 优先），避免系统库把 jbroot 的包盖掉。
 class DpkgStatusReader {
+  DpkgStatusReader({Future<List<String>> Function()? pathScanner, DateTime Function()? clock})
+      : _pathScanner = pathScanner,
+        _clock = clock ?? DateTime.now;
+
+  static const _rescanInterval = Duration(seconds: 5);
+  final Future<List<String>> Function()? _pathScanner;
+  final DateTime Function() _clock;
   final Map<String, DateTime> _modified = {};
   final Map<String, Map<String, String>> _byPath = {};
   List<String> _paths = const [];
-  bool _scanned = false;
-  DateTime? _failedAt;
+  DateTime? _retryAt;
 
   /// Every readable dpkg database, merged with the jbroot one first.
   ///
-  /// RootHide's App vroot may expose `/var/lib/dpkg/status` (the system
-  /// database, no helper) while the helper lives in the jbroot database.
-  /// Reading only the first existing file made the same package alternate
-  /// between 已安装 and 未安装 depending on which vroot the process saw.
+  /// The path set is refreshed periodically as well as after a read failure:
+  /// installing Helper or rebuilding RootHide can add a jbroot while the old
+  /// system database remains readable.
   Future<Map<String, String>?> read() async {
-    if (!_scanned) await _locateAll();
+    if (_retryAt == null || !_clock().isBefore(_retryAt!)) await _locateAll();
     if (_paths.isEmpty) return null;
     final merged = <String, String>{};
     var any = false;
+    // A fallback system database cannot prove a RootHide package is absent.
+    final hasJbroot = _paths.any((path) => path.contains('/.jbroot-'));
+    var jbrootReadable = false;
     for (final path in _paths) {
       try {
         final stat = await File(path).stat();
@@ -396,6 +404,7 @@ class DpkgStatusReader {
           _modified[path] = stat.modified;
         }
         any = true;
+        if (path.contains('/.jbroot-')) jbrootReadable = true;
         for (final entry in map.entries) {
           merged.putIfAbsent(entry.key, () => entry.value);
         }
@@ -404,34 +413,62 @@ class DpkgStatusReader {
         _modified.remove(path);
       }
     }
-    return any ? merged : null;
+    if (!any || (hasJbroot && !jbrootReadable)) {
+      // A removed or temporarily inaccessible bootstrap may have moved.
+      _retryAt = _clock().add(_rescanInterval);
+      return null;
+    }
+    return merged;
   }
 
   Future<void> _locateAll() async {
-    final now = DateTime.now();
-    if (_failedAt != null && now.difference(_failedAt!) < const Duration(minutes: 2)) return;
     final paths = <String>[];
     void add(String path) {
       if (!paths.contains(path)) paths.add(path);
     }
 
-    // The jbroot database first: it is where RootHide's packages live.
-    try {
-      final root = Directory('/var/containers/Bundle/Application');
-      await for (final entry in root.list(followLinks: false)) {
-        final name = entry.path.split('/').last;
-        if (!name.startsWith('.jbroot-')) continue;
+    if (_pathScanner case final scanner?) {
+      try {
+        for (final path in await scanner()) {
+          add(path);
+        }
+      } catch (_) {
+        // A failed discovery is retried on the next bounded scan.
+      }
+    } else {
+      // The newest jbroot first: an old root can remain readable after a
+      // bootstrap rebuild and must not hide the current installation.
+      final roots = <(String, DateTime)>[];
+      try {
+        final root = Directory('/var/containers/Bundle/Application');
+        await for (final entry in root.list(followLinks: false)) {
+          final name = entry.path.split('/').last;
+          if (!name.startsWith('.jbroot-')) continue;
+          var modified = DateTime.fromMillisecondsSinceEpoch(0);
+          try {
+            modified = (await entry.stat()).modified;
+          } catch (_) {
+            // Keep the candidate; its status file is checked below.
+          }
+          roots.add((entry.path, modified));
+        }
+      } catch (_) {
+        // Directory unreadable: fall through to the fixed paths.
+      }
+      roots.sort((a, b) {
+        final byTime = b.$2.compareTo(a.$2);
+        return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
+      });
+      for (final (root, _) in roots) {
         for (final sub in const ['Library/dpkg/status', 'var/lib/dpkg/status', 'private/var/lib/dpkg/status']) {
-          add('${entry.path}/$sub');
+          add('$root/$sub');
         }
       }
-    } catch (_) {
-      // Directory unreadable: fall through to the fixed paths.
-    }
-    for (final path in dpkgStatusPaths) {
-      // The plain system database is the least likely to hold a jbroot
-      // package; keep it as a fallback only.
-      add(path);
+      for (final path in dpkgStatusPaths) {
+        // The plain system database is the least likely to hold a jbroot
+        // package; keep it as a fallback only.
+        add(path);
+      }
     }
 
     final existing = <String>[];
@@ -443,8 +480,9 @@ class DpkgStatusReader {
       }
     }
     _paths = existing;
-    _scanned = true;
-    _failedAt = existing.isEmpty ? now : null;
+    _byPath.removeWhere((path, _) => !existing.contains(path));
+    _modified.removeWhere((path, _) => !existing.contains(path));
+    _retryAt = _clock().add(_rescanInterval);
   }
 }
 

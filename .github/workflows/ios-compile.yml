@@ -58,10 +58,23 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       FLUTTER_VERSION: 3.47.7
       FLUTTER_SHA256: dd9da574c3168460550117eb0e8dd0313ae934fabf64a82a6d557fff5fd1422e
+      DSH_FLUTTER_NO_PUB: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # engine owns the canonical cache save. This job only restores it, so two
+      # concurrent jobs never race to save different copies under one key.
+      - name: Restore the phone runner library
+        id: phone-runner
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: app/ios/PhoneSelfRunnerNative
+          key: ${{ runner.os }}-${{ runner.arch }}-phone-runner-${{ env.DEVELOPER_DIR }}-${{ hashFiles('tooling/ios/phone-self-runner/**', 'tooling/ios/build-phone-self-runner.sh', 'LICENSE') }}
+      - name: Use the restored phone runner library
+        if: steps.phone-runner.outputs.cache-hit == 'true'
+        run: echo "DSH_PHONE_SELF_RUNNER_RESTORED=1" >> "$GITHUB_ENV"
 
       - name: Show the toolchain
         run: |
@@ -84,14 +97,34 @@ jobs:
             app/ios/Runner/IOSPhoneCoreDevice.swift app/ios/Runner/IOSPhoneScreen.swift \
             app/ios/Runner/IOSPhoneRPCDispatch.swift app/ios/PhoneRunner/PhoneRunnerObservation.swift
 
+      - name: Restore the Flutter SDK
+        id: flutter-sdk
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/flutter
+          key: ${{ runner.os }}-${{ runner.arch }}-flutter-sdk-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA256 }}
       - name: Install Flutter
+        if: steps.flutter-sdk.outputs.cache-hit != 'true'
         run: |
           archive="flutter_macos_arm64_${FLUTTER_VERSION}-stable.zip"
           curl -fsSL -o "$RUNNER_TEMP/$archive" \
             "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$archive"
           echo "$FLUTTER_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/$archive" -x 'flutter/bin/cache/artifacts/engine/android-*/*' -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Select Flutter
+        run: echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Save the Flutter SDK
+        if: steps.flutter-sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/flutter
+          key: ${{ steps.flutter-sdk.outputs.cache-primary-key }}
+      - name: Restore Pub packages
+        id: pub
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-pub-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}
 
       - name: Resolve dependencies
         run: |
@@ -100,6 +133,15 @@ jobs:
           cd app
           flutter pub get --enforce-lockfile
           flutter gen-l10n
+
+      # Save as soon as the dependencies resolved: later compile failures must
+      # not make the next run download the same packages all over again.
+      - name: Save the Pub packages
+        if: steps.pub.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: ${{ steps.pub.outputs.cache-primary-key }}
 
       - name: Check where the engine looks for its addons
         run: |
@@ -127,6 +169,7 @@ jobs:
       DSH_IOS_ENGINE_WORK: ${{ github.workspace }}/../engine-work
       FLUTTER_VERSION: 3.47.7
       FLUTTER_SHA256: dd9da574c3168460550117eb0e8dd0313ae934fabf64a82a6d557fff5fd1422e
+      DSH_FLUTTER_NO_PUB: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,6 +216,13 @@ jobs:
           python3 -B runtime/tests/ohos/host-core.py --ios --out "$RUNNER_TEMP/host-core-ios"
           python3 -B runtime/tests/ohos/host-core.py --out "$RUNNER_TEMP/host-core-hap"
 
+      - name: Restore the verified runtime downloads
+        id: engine-downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/../engine-work
+          key: ${{ runner.os }}-${{ runner.arch }}-ios-engine-downloads-${{ hashFiles('tooling/ios/prepare-engine.sh', 'runtime/ohos/package/composition.json', 'runtime/ohos/package/prepare-inputs.py', 'runtime/ohos/**/package-lock.json') }}
+
       - name: Prepare the engine
         id: prepare
         run: |
@@ -183,6 +233,15 @@ jobs:
             exit 1
           fi
           ls -la app/ios/Engine
+
+      # Keep the downloads as soon as preparation succeeded: a later simulator
+      # or archive failure must not cost another full download next run.
+      - name: Save the verified runtime downloads
+        if: steps.prepare.outcome == 'success' && steps.engine-downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/../engine-work
+          key: ${{ steps.engine-downloads.outputs.cache-primary-key }}
 
       # Embed DSH Engine spends 20 to 60 seconds compiling three small unsigned host frameworks for
       # the simulator. Main compiles them from source as always and keeps them; the PR regression
@@ -195,7 +254,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           lookup-only: ${{ !inputs.regression_only }}
-          key: ${{ runner.os }}-${{ runner.arch }}-sim-host-${{ env.DEVELOPER_DIR }}-${{ hashFiles('runtime/ios/host/**', 'runtime/ohos/host/**', 'app/ohos/entry/src/main/cpp/**', 'tooling/ios/prepare-engine.sh', 'tooling/ios/build-engine-native.sh', 'tooling/ios/embed-engine.sh', 'app/ios/Engine/include/**', 'app/ios/Engine/addons/**') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-sim-host-${{ env.DEVELOPER_DIR }}-${{ hashFiles('runtime/ios/host/**', 'runtime/ohos/host/**', 'app/ohos/entry/src/main/cpp/**', 'tooling/ios/prepare-engine.sh', 'tooling/ios/build-engine-native.sh', 'tooling/ios/embed-engine.sh', 'app/ios/Engine/include/**', 'app/ios/Engine/addons/**', 'app/ios/Engine/NodeMobile.xcframework/**') }}
           path: |
             app/ios/Engine/build/iphonesimulator/.inputs
             app/ios/Engine/build/iphonesimulator/DshNodeHost.framework
@@ -218,7 +277,18 @@ jobs:
         run: |
           device="$(bash tooling/ios/build-ish.sh --cache-key iphoneos)"
           simulator="$(bash tooling/ios/build-ish.sh --cache-key iphonesimulator)"
-          key="$(printf '%s\n%s\n' "$device" "$simulator" | shasum -a 256 | cut -d' ' -f1)"
+          # The guest owner links the prepared NodeMobile and its headers;
+          # leaving them out of the key made a runtime bump rebuild every run
+          # while the old cache hit kept stale guest frameworks from resaving.
+          node_bins="$(cat \
+            app/ios/Engine/NodeMobile.xcframework/ios-arm64/NodeMobile.framework/NodeMobile \
+            app/ios/Engine/NodeMobile.xcframework/ios-arm64-simulator/NodeMobile.framework/NodeMobile \
+            | shasum -a 256 | cut -d' ' -f1)"
+          node_headers="$(find app/ios/Engine/include/node -type f | LC_ALL=C sort |
+            while IFS= read -r file; do printf '%s\n' "${file#app/ios/Engine/}"; cat "$file"; done |
+            shasum -a 256 | cut -d' ' -f1)"
+          key="$(printf '%s\n%s\n%s\n%s\n' "$device" "$simulator" "$node_bins" "$node_headers" |
+            shasum -a 256 | cut -d' ' -f1)"
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Restore the iSH frameworks and fixed source archive
@@ -229,7 +299,7 @@ jobs:
             app/ios/Engine/ish-cache
             app/ios/Engine/build/iphoneos/guest
             app/ios/Engine/build/iphonesimulator/guest
-          key: ${{ runner.os }}-ish-${{ steps.ish-inputs.outputs.key }}
+          key: ${{ runner.os }}-ish-${{ steps.ish-inputs.outputs.key }}-${{ hashFiles('tooling/ios/prepare-engine.sh') }}
 
       - name: Compile iSH and its N-API owner for the simulator and device
         id: ish-build
@@ -285,19 +355,9 @@ jobs:
           cp -R app/ios/Engine/NodeMobile.xcframework/ios-arm64-simulator/NodeMobile.framework "$RUNNER_TEMP/sim/"
           xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator             tooling/ios/engine-smoke/smoke.c -o "$RUNNER_TEMP/smoke"
 
-      - name: Compile the native pieces for a device
-        if: ${{ !inputs.regression_only }}
-        run: |
-          log="$(mktemp)"
-          if ! bash tooling/ios/build-engine-native.sh iphoneos "$RUNNER_TEMP/device" 2>&1 | tee "$log"; then
-            grep -E 'error:|Undefined|ld:' "$log" | awk '!seen[$0]++' | head -10 | cut -c1-600               | sed -e 's/%/%25/g' -e 's/^/::error title=native-device::/'
-            exit 1
-          fi
-
-          for name in DshFlock DshRequireBuiltin; do
-            test -f "$RUNNER_TEMP/device/$name.framework/$name"
-            test -f "$RUNNER_TEMP/device/$name.framework/Info.plist"
-          done
+      # Device host frameworks are compiled into Engine/build/iphoneos by the
+      # final Archive, which then validates the exact embedded products. A second
+      # unconsumed copy under RUNNER_TEMP only duplicated the native compile.
 
       - name: Boot the simulator
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -319,9 +379,10 @@ jobs:
           "$node" tooling/ios/engine-smoke/annotate.mjs "$RUNNER_TEMP/smoke-work"
           exit "$status"
 
-      - name: Cache the fixed Alpine guest fixture
+      - name: Restore the fixed Alpine guest fixture
+        id: alpine
         if: ${{ !inputs.regression_only }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/guest-archive/alpine-minirootfs-3.24.4-aarch64.tar.gz
           key: ios-guest-alpine-3.24.4-aarch64-4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de
@@ -346,6 +407,13 @@ jobs:
           xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator tooling/ios/engine-smoke/guest-smoke.c -o "$RUNNER_TEMP/guest-smoke"
           node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
           "$node" tooling/ios/engine-smoke/guest-drive.mjs --simulator "$DSH_SIMULATOR" --smoke "$RUNNER_TEMP/guest-smoke" --frameworks "$RUNNER_TEMP/sim" --runtime "$RUNNER_TEMP/tree/files" --work "$RUNNER_TEMP/guest-smoke-work" --ws "$RUNNER_TEMP/tree/files" --rootfs "$RUNNER_TEMP/guest-installation/rootfs"
+
+      - name: Save the Alpine guest fixture
+        if: ${{ !inputs.regression_only && steps.alpine.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/guest-archive/alpine-minirootfs-3.24.4-aarch64.tar.gz
+          key: ${{ steps.alpine.outputs.cache-primary-key }}
 
       - name: Keep real guest approval evidence
         if: ${{ !inputs.regression_only && always() }}
@@ -408,14 +476,36 @@ jobs:
           node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
           "$node" tooling/ios/engine-smoke/env-probe.mjs --simulator "$DSH_SIMULATOR" --smoke "$RUNNER_TEMP/image-smoke" --frameworks "$RUNNER_TEMP/sim" --runtime "$RUNNER_TEMP/tree/files" --work "$RUNNER_TEMP/env-probe-work" || echo "::warning title=node env::the probe itself failed"
 
-      - name: Install Flutter
+      - name: Restore the Flutter SDK
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        id: flutter-sdk
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/flutter
+          key: ${{ runner.os }}-${{ runner.arch }}-flutter-sdk-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA256 }}
+      - name: Install Flutter
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.flutter-sdk.outputs.cache-hit != 'true' }}
         run: |
           archive="flutter_macos_arm64_${FLUTTER_VERSION}-stable.zip"
           curl -fsSL -o "$RUNNER_TEMP/$archive"             "https://storage.googleapis.com/flutter_infra_release/releases/stable/macos/$archive"
           echo "$FLUTTER_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/$archive" -x 'flutter/bin/cache/artifacts/engine/android-*/*' -d "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Select Flutter
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Save the Flutter SDK
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.flutter-sdk.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/flutter
+          key: ${{ steps.flutter-sdk.outputs.cache-primary-key }}
+      - name: Restore Pub packages
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        id: pub
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-${{ runner.arch }}-pub-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}
 
       - name: Resolve dependencies
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -424,6 +514,13 @@ jobs:
           cd app
           flutter pub get --enforce-lockfile
           flutter gen-l10n
+
+      - name: Save the Pub packages
+        if: ${{ steps.prepare.outcome == 'success' && steps.pub.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.pub-cache
+          key: ${{ steps.pub.outputs.cache-primary-key }}
 
       # The regression runs only on this arm64 runner's simulator, so it builds only arm64.
       # Full runs, and the compile job on main, still build both simulator architectures.
@@ -549,16 +646,17 @@ jobs:
           if-no-files-found: ignore
 
       - name: Archive as for TestFlight, and look inside
+        id: archive
         if: ${{ !inputs.regression_only && !cancelled() && steps.prepare.outcome == 'success' }}
         run: bash tooling/ios/check-archive.sh
 
       - name: Keep the unsigned app
-        if: ${{ !inputs.regression_only && !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !inputs.regression_only && !cancelled() && steps.archive.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ios-unsigned-ipa
           path: ${{ runner.temp }}/DSH-Go-unsigned.ipa
-          if-no-files-found: ignore
+          if-no-files-found: error
           compression-level: 0
           retention-days: 14
 

@@ -45,6 +45,24 @@ void main() {
     expect(cached.frame['records'], hasLength(1));
   });
 
+  test('default cache directory is isolated by gateway identity', () {
+    final a = GatewaySnapshotCache(gatewayId: 'gateway-a');
+    final b = GatewaySnapshotCache(gatewayId: 'gateway-b');
+    expect(a.directory.path, isNot(b.directory.path));
+    expect(a.directory.path, contains('gateway-a'));
+  });
+
+  test('legacy gateway events are normalized into records', () async {
+    await cache.write('session-1', <String, Object?>{
+      'cursor': 2,
+      'events': <Object?>[<String, Object?>{'seq': 2, 'type': 'user/message'}],
+    });
+    final restored = await cache.read('session-1');
+    expect(restored?.frame['records'], <Object?>[
+      <String, Object?>{'event': <String, Object?>{'seq': 2, 'type': 'user/message'}},
+    ]);
+  });
+
   test('an unknown session has no frame', () async {
     expect(await cache.read('session-2'), isNull);
   });

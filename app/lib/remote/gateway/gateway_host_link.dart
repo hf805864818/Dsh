@@ -92,7 +92,7 @@ class GatewayHostLink implements HostLink {
           token: token,
           clientDeviceId: config.clientDeviceId.isEmpty ? null : config.clientDeviceId,
         );
-        final carrier = GatewayCarrier(gateway, deviceId: config.clientDeviceId, gatewayLabel: config.name);
+        final carrier = GatewayCarrier(gateway, deviceId: config.clientDeviceId, gatewayLabel: config.name, gatewayId: config.id);
         final client = DshClient.withCarrier(carrier);
         _gateway = gateway;
         _client = client;

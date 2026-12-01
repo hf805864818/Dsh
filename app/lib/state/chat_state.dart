@@ -515,7 +515,7 @@ class ChatController extends Notifier<ChatState> {
   /// A send that is still only a local bubble. If the Host accepted it but
   /// the follow stream went quiet, the bubble would say 「发送中」 forever;
   /// the watchdog reopens the follow and, failing that, offers a retry.
-  Timer? _settleWatchdog;
+  final Map<String, Timer> _settleWatchdogs = {};
   bool _autoApprove = false;
   Set<String> _autoAnswered = const {};
   HostRef? _approvalHost;
@@ -593,8 +593,10 @@ class ChatController extends Notifier<ChatState> {
     _historyRead = null;
     _moving.clear();
     _delivering.clear();
-    _settleWatchdog?.cancel();
-    _settleWatchdog = null;
+    for (final timer in _settleWatchdogs.values) {
+      timer.cancel();
+    }
+    _settleWatchdogs.clear();
     _synchronized = false;
     _syncScope = Object();
     _resyncFuture = null;
@@ -625,8 +627,10 @@ class ChatController extends Notifier<ChatState> {
       _finishUsageTurn(UsageOutcome.unknown);
       _followEpoch?.retire();
       if (!_syncReady.isCompleted) _syncReady.complete(false);
-      _settleWatchdog?.cancel();
-      _settleWatchdog = null;
+      for (final timer in _settleWatchdogs.values) {
+        timer.cancel();
+      }
+      _settleWatchdogs.clear();
       release?.cancel();
       _flush?.cancel();
       _flush = null;
@@ -803,10 +807,12 @@ class ChatController extends Notifier<ChatState> {
   /// the inbox slot, a user/message event or a claim; none of them means the
   /// follow stream itself went silent, which a resync repairs.
   void _armSettleWatchdog(String requestId) {
-    _settleWatchdog?.cancel();
+    _settleWatchdogs.remove(requestId)?.cancel();
     if (!ref.mounted || isFlutterTestMode) return;
-    _settleWatchdog = Timer(const Duration(seconds: 20), () async {
-      if (!ref.mounted) return;
+    final scope = _syncScope;
+    _settleWatchdogs[requestId] = Timer(const Duration(seconds: 20), () async {
+      _settleWatchdogs.remove(requestId);
+      if (!ref.mounted || !identical(scope, _syncScope)) return;
       bool echoed() =>
           _inboxIds().contains(requestId) ||
           _transcript.items.whereType<UserChatItem>().any((item) => item.requestId == requestId);
@@ -814,9 +820,14 @@ class ChatController extends Notifier<ChatState> {
       if (!waiting() || echoed()) return;
       final synced = await resync();
       if (!ref.mounted || !synced) return;
+      final settledScope = _syncScope;
       // A fresh snapshot may take a moment to carry the echo.
       await Future<void>.delayed(const Duration(seconds: 3));
       if (!ref.mounted || !waiting() || echoed()) return;
+      if (!identical(settledScope, _syncScope)) {
+        _armSettleWatchdog(requestId);
+        return;
+      }
       _pending = List.unmodifiable([
         for (final p in _pending) p.requestId == requestId ? p.failedAt(_transcript.cursor) : p,
       ]);

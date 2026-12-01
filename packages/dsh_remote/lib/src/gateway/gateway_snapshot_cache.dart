@@ -32,11 +32,19 @@ class CachedSnapshot {
 class GatewaySnapshotCache {
   GatewaySnapshotCache({
     Directory? directory,
+    String? gatewayId,
     this.staleAfter = const Duration(days: 14),
     this.maxFiles = 60,
     this.maxBytes = 4 * 1024 * 1024,
   }) : directory = directory ??
-            Directory('${Directory.systemTemp.path}${Platform.pathSeparator}gw_snapshots');
+            Directory(_defaultDirectory(gatewayId));
+
+  static String _defaultDirectory(String? gatewayId) {
+    // The old unscoped directory is deliberately not a fallback: without a
+    // gateway id there is no safe way to attribute its frames to this Host.
+    final base = '${Directory.systemTemp.path}${Platform.pathSeparator}gw_snapshots';
+    return gatewayId == null ? base : '$base${Platform.pathSeparator}${Uri.encodeComponent(gatewayId)}';
+  }
 
   /// Where the files live. Created on first write.
   final Directory directory;
@@ -66,8 +74,13 @@ class GatewaySnapshotCache {
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map) return null;
       final frame = decoded.map((key, value) => MapEntry('$key', value));
-      // A frame without records or a cursor cannot open a conversation.
-      if (frame['records'] is! List) return null;
+      // Older versions cached raw gateway history with `events` only.
+      // Accept it and normalize once, so existing installs keep their history.
+      if (frame['records'] is! List) {
+        final events = frame['events'];
+        if (events is! List) return null;
+        frame['records'] = [for (final event in events) {'event': event}];
+      }
       return CachedSnapshot(frame, storedAt);
     } on Object {
       return null;

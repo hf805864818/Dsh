@@ -29,14 +29,15 @@ Sileo 安装。App 不内置 deb，点「获取」时按下面的顺序下载：
 或手动下载（把版本号换成当前版本）：
 
 ```text
-https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.8_iphoneos-arm64.deb
+https://github.com/hf805864818/Dsh/releases/download/dshgo-helper-v1/dshgo-helper_1.1.9_iphoneos-arm64.deb
 ```
 
 ### 发布新版本
 
 1. 改 `hosthelper.c` 和 `build-deb.py` 里的 `VERSION`；
-2. `python3 build-deb.py` 生成 `dshgo-helper_<版本>_iphoneos-arm64.deb`；
-3. 提交并推 `main`。
+2. `sh build-helper.sh` 重新编译并签名 arm64/arm64e 二进制；
+3. `python3 build-deb.py && python3 build-zip.py && python3 sync-manifest.py` 重新生成分发物；
+4. `python3 -B check-package.py` 验证后再提交并推 `main`。
 
 推上去之后 `Publish helper deb` 流水线会自己做完剩下三件事：
 

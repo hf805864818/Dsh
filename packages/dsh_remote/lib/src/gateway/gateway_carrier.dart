@@ -47,6 +47,7 @@ const Set<String> _servedEndpoints = <String>{
   'session/fork',
   'session/updateQueue',
   'workspace/list',
+  'workspace/follow',
   'commands/execute',
   'permissionPresets/catalog',
   'directoryPicker/list',
@@ -71,9 +72,10 @@ class GatewayCarrier implements DshCarrier {
     this._client, {
     this.deviceId,
     this.gatewayLabel,
+    String? gatewayId,
     GatewaySnapshotCache? snapshots,
     this.cacheOpeningFrames = true,
-  }) : snapshots = snapshots ?? GatewaySnapshotCache();
+  }) : snapshots = snapshots ?? GatewaySnapshotCache(gatewayId: gatewayId);
 
   final GatewayClient _client;
 
@@ -95,6 +97,10 @@ class GatewayCarrier implements DshCarrier {
   final Map<String, Map<String, Object?>> _sessionCache = <String, Map<String, Object?>>{};
 
   GatewayClient get client => _client;
+
+  /// A gateway archive baseline is authoritative only after its archives push.
+  bool get archiveKnown => _archiveState.known;
+  Set<String> get archivedSessionIds => Set<String>.unmodifiable(_archived);
 
   @override
   String get kind => 'gateway';
@@ -130,14 +136,16 @@ class GatewayCarrier implements DshCarrier {
     switch (endpoint) {
       case 'session/list':
         final frame = await _client.request(GatewayRequest.sessions, timeout: _or(timeout));
+        await _archiveState.ensure(supported: _client.capabilities.contains('session-archive'));
         final items = asGatewayMaps(frame['items']);
+        _sessionCache.clear();
         for (final item in items) {
           final id = gatewayString(item, 'sessionId');
           if (id != null) _sessionCache[id] = item;
         }
-        // The gateway lists archived sessions too; DSH's own filter needs a
-        // workspace baseline this carrier does not carry, so they are dropped
-        // here instead of showing up as ordinary sessions.
+        // Gateway session lists include archives; filter using the most recent
+        // complete archives frame. The synthetic workspace baseline keeps the
+        // App receives the same set through workspace/follow.
         return <String, Object?>{
           'items': <Object?>[
             for (final item in items)
@@ -174,11 +182,12 @@ class GatewayCarrier implements DshCarrier {
         };
 
       case 'session/rename':
-        final sessionId = gatewayString(args, 'sessionId') ?? gatewayString(args, 'address');
-        final title = gatewayString(args, 'title') ?? gatewayString(args, 'name');
+        final request = asGatewayMap(args['request']) ?? args;
+        final sessionId = _sessionIdOf(request);
+        final title = gatewayString(request, 'title') ?? gatewayString(request, 'name');
         final frame = await _client.request(
           GatewayRequest.sessionRename,
-          params: <String, Object?>{'sessionId': ?sessionId, 'title': ?title},
+          params: sessionActionParams(args, 'rename'),
           // Reply kind is `session-renamed`; DSH reads `title` back.
           expect: <String>{GatewayKind.sessionRenamed},
           timeout: _or(timeout),
@@ -188,7 +197,10 @@ class GatewayCarrier implements DshCarrier {
       case 'session/prompt':
         // DSH sends the turn as `request.content` parts (text, images, file
         // receipts) plus `mode`; the gateway's `message` wants those split out.
-        final sessionId = _sessionIdOf(args) ?? gatewayString(args, 'sessionId');
+        final sessionId = _sessionIdOf(args);
+        if (sessionId == null) {
+          throw const DshRemoteException('gateway/bad-request', 'session/prompt needs a sessionId');
+        }
         await _client.request(
           GatewayRequest.message,
           params: promptMessageParams(args, sessionId: sessionId),
@@ -198,7 +210,10 @@ class GatewayCarrier implements DshCarrier {
         return null;
 
       case 'session/cancel':
-        final sessionId = _sessionIdOf(args) ?? gatewayString(args, 'sessionId');
+        final sessionId = _sessionIdOf(args);
+        if (sessionId == null) {
+          throw const DshRemoteException('gateway/bad-request', 'session/cancel needs a sessionId');
+        }
         await _client.request(
           GatewayRequest.sessionCancel,
           params: <String, Object?>{'sessionId': ?sessionId},
@@ -208,25 +223,32 @@ class GatewayCarrier implements DshCarrier {
         return null;
 
       case 'workspace/archiveSession':
-        final sessionId = gatewayString(args, 'sessionId') ?? _sessionIdOf(args);
+        final request = asGatewayMap(args['request']) ?? args;
+        final sessionId = _sessionIdOf(request);
+        if (sessionId == null) {
+          throw const DshRemoteException('gateway/bad-request', 'workspace/archiveSession needs a sessionId');
+        }
         final frame = await _client.request(
           GatewayRequest.sessionArchive,
-          params: <String, Object?>{'sessionId': ?sessionId},
+          params: sessionActionParams(args, 'archive'),
           expect: <String>{GatewayKind.sessionArchived},
           timeout: _or(timeout),
         );
-        for (final id in asGatewayStrings(frame['archivedSessionIds'])) {
-          _archived.add(id);
+        final ids = asGatewayStrings(frame['archivedSessionIds']);
+        if (frame['archivedSessionIds'] is List) {
+          _archiveState.known = true;
+          _archiveState.complete();
+          _archived..clear()..addAll(ids);
+        } else {
+          _archived.add(sessionId);
         }
-        final archivedId = gatewayString(args, 'sessionId');
-        if (archivedId != null) _archived.add(archivedId);
-        return <String, Object?>{'archivedSessionIds': frame['archivedSessionIds'] ?? const <Object?>[]};
+        _emitArchived();
+        return <String, Object?>{'archivedSessionIds': _archived.toList()};
 
       case 'session/search':
-        final query = gatewayString(args, 'query') ?? gatewayString(args, 'text') ?? '';
         final frame = await _client.request(
           GatewayRequest.search,
-          params: <String, Object?>{'query': query},
+          params: sessionActionParams(args, 'search'),
           expect: <String>{GatewayKind.search},
           timeout: _or(timeout),
         );
@@ -236,15 +258,9 @@ class GatewayCarrier implements DshCarrier {
         };
 
       case 'session/attachment':
-        final sessionId = _sessionIdOf(args) ?? gatewayString(args, 'sessionId');
-        final attachmentId = gatewayString(args, 'attachmentId') ?? gatewayString(args, 'id');
         final frame = await _client.request(
           GatewayRequest.attachment,
-          params: <String, Object?>{
-            'sessionId': ?sessionId,
-            'attachmentId': ?attachmentId,
-            if (args['attachment'] != null) 'attachment': args['attachment'],
-          },
+          params: sessionActionParams(args, 'attachment'),
           timeout: _or(timeout),
         );
         // DSH reads `{attachment, data}`; the gateway frame already is that.
@@ -735,7 +751,7 @@ class GatewayCarrier implements DshCarrier {
 
   @override
   Future<DshMuxLink> openLink(MuxOptions options) async {
-    final link = _GatewayMuxLink(_client, _sessionCache, _pendingRequests, _archived,
+    final link = _GatewayMuxLink(_client, _sessionCache, _pendingRequests, _archived, _archiveState,
         snapshots: snapshots, cacheOpeningFrames: cacheOpeningFrames);
     link.start(onFrame: (_) {}, onLost: (_, _) {});
     return link;
@@ -746,6 +762,7 @@ class GatewayCarrier implements DshCarrier {
 
   /// Sessions the Host has archived; session/list drops them.
   final Set<String> _archived = <String>{};
+  final _archiveState = _GatewayArchiveState();
 
   /// Requests the Host is waiting on, keyed by the id DSH answers with (the
   /// gateway's own `rpcId`).
@@ -791,15 +808,7 @@ class GatewayCarrier implements DshCarrier {
         if (error.sessionId != null) 'sessionId': error.sessionId,
       };
 
-  /// Reads a session id out of `{'address': {'sessionId': …}}` or a flat map.
-  static String? _sessionIdOf(Map<String, Object?> value) {
-    final address = asGatewayMap(value['address']);
-    if (address != null) {
-      final id = gatewayString(address, 'sessionId') ?? gatewayString(address, 'id');
-      if (id != null) return id;
-    }
-    return gatewayString(value, 'sessionId');
-  }
+  static String? _sessionIdOf(Map<String, Object?> value) => sessionAddressId(value);
 }
 
 /// One `DshMuxLink` over the gateway socket.
@@ -808,7 +817,7 @@ class GatewayCarrier implements DshCarrier {
 /// home directory) and then forwards host-level pushes. `session/follow`
 /// subscribes to the session and forwards `event` frames as follow items.
 class _GatewayMuxLink implements DshMuxLink {
-  _GatewayMuxLink(this._client, this._sessions, this._pending, this._archived,
+  _GatewayMuxLink(this._client, this._sessions, this._pending, this._archived, this._archiveState,
       {required this.snapshots, required this.cacheOpeningFrames});
 
   final GatewayClient _client;
@@ -822,6 +831,7 @@ class _GatewayMuxLink implements DshMuxLink {
 
   /// Shared with the carrier: archived session ids, hidden from `session/list`.
   final Set<String> _archived;
+  final _GatewayArchiveState _archiveState;
 
   /// Last follow snapshot per session, used to open a stream with content.
   final GatewaySnapshotCache snapshots;
@@ -860,6 +870,9 @@ class _GatewayMuxLink implements DshMuxLink {
   DshMuxLossHandler? _onLost;
   StreamSubscription<Map<String, Object?>>? _pushes;
   final Map<String, String> _streamSessions = <String, String>{};
+  final Map<String, Object> _followGenerations = <String, Object>{};
+  final Set<String> _workspaceStreams = <String>{};
+  final Map<String, Object> _workspaceGenerations = <String, Object>{};
 
   /// Streams that already opened with a snapshot (a second one resyncs).
   final Set<String> _snapshotSent = <String>{};
@@ -891,29 +904,32 @@ class _GatewayMuxLink implements DshMuxLink {
     final kind = gatewayString(frame, 'kind');
     switch (kind) {
       case GatewayKind.sessionArchives:
-        for (final id in asGatewayStrings(frame['archivedSessionIds'])) {
-          _archived.add(id);
-        }
+        // A malformed push must not replace a known archive set with empty.
+        if (frame['archivedSessionIds'] is! List) return;
+        _archived
+          ..clear()
+          ..addAll(asGatewayStrings(frame['archivedSessionIds']));
+        _archiveState.known = true;
+        _archiveState.complete();
+        _emitArchived();
       case GatewayKind.sessionArchived:
         final archivedId = gatewayString(frame, 'sessionId');
-        if (archivedId != null) _archived.add(archivedId);
+        if (archivedId != null) {
+          _archived.add(archivedId);
+          if (_archiveState.known) _emitArchived();
+        }
       case GatewayKind.event:
         final sessionId = gatewayString(frame, 'sessionId');
         final event = asGatewayMap(frame['event']);
         if (sessionId == null || event == null) return;
-        final streamId = _streamSessions.entries
-            .where((entry) => entry.value == sessionId)
-            .map((entry) => entry.key)
-            .firstOrNull;
-        if (streamId == null) return;
-        // DshClient rejects an event that arrives before the snapshot, and a
-        // prompt can produce one while the snapshot is still in flight, so hold
-        // those until the snapshot has been handed over.
-        if (!_snapshotSent.contains(streamId)) {
-          (_earlyEvents[streamId] ??= <Map<String, Object?>>[]).add(frame);
-          return;
+        // A second follow can open before the previous one is retired.
+        for (final streamId in _streamsFor(sessionId)) {
+          if (!_snapshotSent.contains(streamId)) {
+            (_earlyEvents[streamId] ??= <Map<String, Object?>>[]).add(frame);
+          } else {
+            _emitEvent(streamId, frame);
+          }
         }
-        _emitEvent(streamId, frame);
         _emitSessionActivity(sessionId, gatewayInt(frame, 'time'));
       case GatewayKind.assistantStream:
         // The gateway streams the assistant's reply as `assistant-stream`
@@ -922,16 +938,13 @@ class _GatewayMuxLink implements DshMuxLink {
         // live text and a long wait until the turn commits.
         final streamSession = gatewayString(frame, 'sessionId');
         if (streamSession == null) return;
-        final streamId = _streamSessions.entries
-            .where((entry) => entry.value == streamSession)
-            .map((entry) => entry.key)
-            .firstOrNull;
-        if (streamId == null) return;
-        if (!_snapshotSent.contains(streamId)) {
-          (_earlyEvents[streamId] ??= <Map<String, Object?>>[]).add(frame);
-          return;
+        for (final streamId in _streamsFor(streamSession)) {
+          if (!_snapshotSent.contains(streamId)) {
+            (_earlyEvents[streamId] ??= <Map<String, Object?>>[]).add(frame);
+          } else {
+            _emitAssistantStream(streamId, frame);
+          }
         }
-        _emitAssistantStream(streamId, frame);
       case GatewayKind.approvalRequested:
         final rpcId = gatewayString(frame, 'rpcId');
         final sessionId = gatewayString(frame, 'sessionId');
@@ -979,12 +992,9 @@ class _GatewayMuxLink implements DshMuxLink {
         // once as the follow snapshot.
         final sessionId = gatewayString(frame, 'sessionId');
         if (sessionId == null) return;
-        final streamId = _streamSessions.entries
-            .where((entry) => entry.value == sessionId)
-            .map((entry) => entry.key)
-            .firstOrNull;
-        if (streamId == null) return;
-        _emitSnapshot(streamId, sessionId, frame);
+        for (final streamId in _streamsFor(sessionId)) {
+          _emitSnapshot(streamId, sessionId, frame);
+        }
       case GatewayKind.sessionTitleChanged:
         final sessionId = gatewayString(frame, 'sessionId');
         if (sessionId == null) return;
@@ -997,8 +1007,28 @@ class _GatewayMuxLink implements DshMuxLink {
     }
   }
 
+  void _emitArchived() {
+    if (!_archiveState.known) return;
+    for (final streamId in _workspaceStreams.toList(growable: false)) {
+      _emit(<String, Object?>{
+        'type': 'item',
+        'streamId': streamId,
+        'value': <String, Object?>{
+          'type': 'archived',
+          'archivedSessionIds': _archived.toList(),
+        },
+      });
+    }
+  }
+
   @override
   void open(String streamId, String endpoint, Map<String, Object?> payload) {
+    if (endpoint == 'workspace/follow') {
+      _workspaceStreams.add(streamId);
+      final generation = _workspaceGenerations[streamId] = Object();
+      unawaited(_openWorkspace(streamId, generation));
+      return;
+    }
     if (endpoint == hostEventsEndpoint || endpoint == r'$events') {
       _eventsStreamId = streamId;
       // Synthetic ready: the socket itself is the generation.
@@ -1018,8 +1048,7 @@ class _GatewayMuxLink implements DshMuxLink {
           asGatewayMap(payload)?['request'] ??
           payload['request'];
       final sessionId = request is Map ? GatewayCarrier._sessionIdOf(asGatewayMap(request) ?? const {}) : null;
-      final id = sessionId ?? (request is Map ? '${asGatewayMap(request) ?? const {}}' : null);
-      if (id == null) {
+      if (sessionId == null) {
         _emit(<String, Object?>{
           'type': 'error',
           'streamId': streamId,
@@ -1027,8 +1056,57 @@ class _GatewayMuxLink implements DshMuxLink {
         });
         return;
       }
-      _streamSessions[streamId] = id;
-      unawaited(_openFollow(streamId, id));
+      _streamSessions[streamId] = sessionId;
+      _snapshotSent.remove(streamId);
+      _earlyEvents.remove(streamId);
+      _cachedCursor.remove(streamId);
+      final generation = _followGenerations[streamId] = Object();
+      unawaited(_openFollow(streamId, sessionId, generation));
+    }
+  }
+
+  Iterable<String> _streamsFor(String sessionId) => _streamSessions.entries
+      .where((entry) => entry.value == sessionId)
+      .map((entry) => entry.key)
+      .toList(growable: false);
+
+  bool _isFollowing(String streamId, String sessionId, [Object? generation]) =>
+      !_closed &&
+      _streamSessions[streamId] == sessionId &&
+      (generation == null || identical(_followGenerations[streamId], generation));
+
+  bool _isWorkspaceOpen(String streamId, Object generation) =>
+      !_closed && _workspaceStreams.contains(streamId) && identical(_workspaceGenerations[streamId], generation);
+
+  Future<void> _openWorkspace(String streamId, Object generation) async {
+    try {
+      await _archiveState.ensure(supported: _client.capabilities.contains('session-archive'));
+      if (!_isWorkspaceOpen(streamId, generation)) return;
+      final frame = await _client.request(
+        GatewayRequest.workspaces,
+        expect: <String>{'workspaces'},
+        timeout: const Duration(seconds: 30),
+      );
+      if (!_isWorkspaceOpen(streamId, generation)) return;
+      _emit(<String, Object?>{
+        'type': 'item',
+        'streamId': streamId,
+        'value': <String, Object?>{
+          'type': 'baseline',
+          'value': <String, Object?>{
+            'items': frame['workspaces'] ?? frame['items'] ?? const <Object?>[],
+            'archivedSessionIds': _archived.toList(),
+            'pinnedSessionIds': asGatewayStrings(frame['pinnedSessionIds'] ?? frame['pinned']),
+          },
+        },
+      });
+    } on Object catch (error) {
+      if (!_isWorkspaceOpen(streamId, generation)) return;
+      _emit(<String, Object?>{
+        'type': 'error',
+        'streamId': streamId,
+        'error': <String, Object?>{'code': 'gateway/workspace-failed', 'message': '$error'},
+      });
     }
   }
 
@@ -1038,12 +1116,13 @@ class _GatewayMuxLink implements DshMuxLink {
   /// fallback asks `history` so a silent gateway cannot leave the conversation
   /// view spinning on 「正在同步对话」, which is what `session/follow` without a
   /// snapshot looks like (DshClient throws `follow opened without snapshot`).
-  Future<void> _openFollow(String streamId, String sessionId) async {
+  Future<void> _openFollow(String streamId, String sessionId, Object generation) async {
     // Open with the last frame this session had, when there is one: the screen
     // paints immediately and the live page is merged on top by `seq`. A resync
     // that follows a cache opening is answered with the live page instead, so a
     // stale file cannot put the stream in a loop.
-    final servedCache = await _serveCachedOpening(streamId, sessionId);
+    final servedCache = await _serveCachedOpening(streamId, sessionId, generation);
+    if (!_isFollowing(streamId, sessionId, generation)) return;
 
     // Ask for the page and the subscription together: the gateway's own
     // `session-snapshot` wins when it lands first, and the history answer is
@@ -1061,15 +1140,15 @@ class _GatewayMuxLink implements DshMuxLink {
     );
     unawaited(history.then(
       (frame) {
-        if (_closed) return;
+        if (!_isFollowing(streamId, sessionId, generation)) return;
         if (_snapshotSent.contains(streamId)) {
-          if (servedCache) _mergeAfterCached(streamId, sessionId, frame);
+          if (servedCache) _mergeAfterCached(streamId, sessionId, frame, generation);
           return;
         }
-        _emitSnapshot(streamId, sessionId, frame);
+        _emitSnapshot(streamId, sessionId, frame, generation: generation);
       },
       onError: (Object error) {
-        if (_closed) return;
+        if (!_isFollowing(streamId, sessionId, generation)) return;
         _emit(<String, Object?>{
           'type': 'error',
           'streamId': streamId,
@@ -1080,7 +1159,7 @@ class _GatewayMuxLink implements DshMuxLink {
     try {
       await subscribe;
     } on Object catch (error) {
-      if (_snapshotSent.contains(streamId)) return;
+      if (!_isFollowing(streamId, sessionId, generation) || _snapshotSent.contains(streamId)) return;
       _emit(<String, Object?>{
         'type': 'error',
         'streamId': streamId,
@@ -1090,8 +1169,8 @@ class _GatewayMuxLink implements DshMuxLink {
   }
 
   /// Opens [streamId] with the session's cached frame; true when it did.
-  Future<bool> _serveCachedOpening(String streamId, String sessionId) async {
-    if (!cacheOpeningFrames || _snapshotSent.contains(streamId)) return false;
+  Future<bool> _serveCachedOpening(String streamId, String sessionId, Object generation) async {
+    if (!cacheOpeningFrames || !_isFollowing(streamId, sessionId, generation) || _snapshotSent.contains(streamId)) return false;
     final last = _cachedAt[sessionId];
     if (last != null && DateTime.now().difference(last) < const Duration(seconds: 90)) {
       // The cache was just used for this session; a resync must get the live
@@ -1099,16 +1178,17 @@ class _GatewayMuxLink implements DshMuxLink {
       return false;
     }
     final cached = await snapshots.read(sessionId);
-    if (cached == null || _closed || _snapshotSent.contains(streamId)) return false;
+    if (cached == null || !_isFollowing(streamId, sessionId, generation) || _snapshotSent.contains(streamId)) return false;
     _cachedCursor[streamId] = cached.cursor;
     _cachedAt[sessionId] = DateTime.now();
-    _emitSnapshot(streamId, sessionId, cached.frame, persist: false);
+    _emitSnapshot(streamId, sessionId, cached.frame, persist: false, generation: generation);
     return true;
   }
 
   /// Hands the live page's newer events over as plain events, since a second
   /// snapshot in one stream is a protocol error.
-  void _mergeAfterCached(String streamId, String sessionId, Map<String, Object?> frame) {
+  void _mergeAfterCached(String streamId, String sessionId, Map<String, Object?> frame, Object generation) {
+    if (!_isFollowing(streamId, sessionId, generation)) return;
     final from = _cachedCursor[streamId] ?? -1;
     final events = GatewayClient.historyEvents(frame);
     for (final event in events) {
@@ -1121,14 +1201,14 @@ class _GatewayMuxLink implements DshMuxLink {
 
   /// Emits the one `snapshot` a follow stream may open with.
   void _emitSnapshot(String streamId, String sessionId, Map<String, Object?> frame,
-      {bool persist = true}) {
-    if (!_snapshotSent.add(streamId)) return;
-    if (persist) unawaited(snapshots.write(sessionId, frame));
-    final events = GatewayClient.historyEvents(frame);
-    // The frame's own `cursor` is the Host log position the page was cut at;
-    // taking the page's last seq instead loses events the page trimmed away and
-    // makes the very next event look like a gap, which DshClient answers with a
-    // resync. Fall back to the page's tail only when the frame omits it.
+      {bool persist = true, Object? generation}) {
+    if (!_isFollowing(streamId, sessionId, generation) || !_snapshotSent.add(streamId)) return;
+    final events = frame['records'] is List
+        ? [
+            for (final record in asGatewayMaps(frame['records']))
+              if (asGatewayMap(record['event']) case final event?) event,
+          ]
+        : GatewayClient.historyEvents(frame);
     var cursor = gatewayInt(frame, 'cursor') ?? -1;
     if (cursor < 0) {
       for (final event in events) {
@@ -1136,6 +1216,19 @@ class _GatewayMuxLink implements DshMuxLink {
         if (seq != null && seq > cursor) cursor = seq;
       }
     }
+    if (persist) {
+      unawaited(snapshots.write(sessionId, <String, Object?>{
+        ...frame,
+        'cursor': cursor,
+        'records': <Object?>[
+          for (final event in events) <String, Object?>{'event': event},
+        ],
+      }));
+    }
+    // The frame's own `cursor` is the Host log position the page was cut at;
+    // taking the page's last seq instead loses events the page trimmed away and
+    // makes the very next event look like a gap, which DshClient answers with a
+    // resync. Fall back to the page's tail only when the frame omits it.
     final cached = _sessions[sessionId];
     _emit(<String, Object?>{
       'type': 'item',
@@ -1290,7 +1383,13 @@ class _GatewayMuxLink implements DshMuxLink {
 
   @override
   void cancel(String streamId) {
+    _workspaceStreams.remove(streamId);
+    _workspaceGenerations.remove(streamId);
     _streamSessions.remove(streamId);
+    _followGenerations.remove(streamId);
+    _snapshotSent.remove(streamId);
+    _earlyEvents.remove(streamId);
+    _cachedCursor.remove(streamId);
   }
 
   @override
@@ -1301,13 +1400,28 @@ class _GatewayMuxLink implements DshMuxLink {
   }
 }
 
-extension _FirstOrNull<T> on Iterable<T> {
-  T? get firstOrNull {
-    final iterator = this.iterator;
-    return iterator.moveNext() ? iterator.current : null;
+class _GatewayArchiveState {
+  bool known = false;
+  final Completer<void> _ready = Completer<void>();
+
+  void complete() {
+    if (!_ready.isCompleted) _ready.complete();
+  }
+
+  Future<void> ensure({required bool supported}) async {
+    if (known) return;
+    if (!supported) {
+      known = true;
+      complete();
+      return;
+    }
+    try {
+      await _ready.future.timeout(const Duration(seconds: 5));
+    } on TimeoutException {
+      throw const DshRemoteException('gateway/archive-unavailable', '网关没有返回归档集合。');
+    }
   }
 }
-
 
 /// A request the Host is waiting on: an approval or a user question.
 class _PendingRequest {
