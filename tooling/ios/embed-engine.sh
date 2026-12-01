@@ -1,13 +1,13 @@
 #!/bin/sh
 # Xcode build phase: puts the engine into the app when tooling/ios/prepare-engine.sh
-# has run. The engine isn't linked at launch: the app dlopens it on first start, so
-# someone who only uses remote hosts doesn't pay for 90 MB of Node.
+# has run. The engine is not linked at launch: the app dlopens it on first start, so
+# someone who only uses remote hosts does not pay for 90 MB of Node.
 set -eu
 
 ROOT="$(cd "$SRCROOT/../.." && pwd)"
 ENGINE="$ROOT/app/ios/Engine"
 if [ ! -f "$ENGINE/.ready" ]; then
-  echo "note: app/ios/Engine isn't prepared; this build connects to remote hosts only."
+  echo "note: app/ios/Engine is not prepared; this build connects to remote hosts only."
   exit 0
 fi
 # A stale prepared runtime would still load loose .so names after native rebuild.
@@ -42,23 +42,23 @@ STAMP="$BUILT/.inputs"
 # content), not a hand-picked list: a new header such as lifecycle_state.h or
 # phone_state.h must rebuild, and a header the toolchain stops reading is only
 # ever an over-invalidation, never a stale reuse.
-INPUTS="$(
-  {
-    # The toolchain identity: same sources under a different Xcode/SDK/clang
-    # must rebuild, including on machines outside CI's pinned DEVELOPER_DIR.
-    printf '%s\n' "$(xcodebuild -version)" "$(xcrun --sdk "$PLATFORM_NAME" --show-sdk-version)"
-    "$(xcrun --sdk "$PLATFORM_NAME" --find clang++)" --version
-    for dir in "$ROOT/runtime/ios/host" "$ROOT/runtime/ohos/host" \
-               "$ROOT/app/ohos/entry/src/main/cpp" "$ENGINE/include" "$ENGINE/addons"; do
-      find "$dir" -type f | LC_ALL=C sort | while IFS= read -r file; do
-        printf '%s\n' "${file#$ROOT/}"
-        cat "$file"
-      done
+# The toolchain identity: same sources under a different Xcode/SDK/clang must
+# rebuild, including on machines outside the pinned DEVELOPER_DIR.
+inputs() {
+  xcodebuild -version
+  xcrun --sdk "$PLATFORM_NAME" --show-sdk-version
+  "$(xcrun --sdk "$PLATFORM_NAME" --find clang++)" --version
+  for dir in "$ROOT/runtime/ios/host" "$ROOT/runtime/ohos/host" \
+             "$ROOT/app/ohos/entry/src/main/cpp" "$ENGINE/include" "$ENGINE/addons"; do
+    find "$dir" -type f | LC_ALL=C sort | while IFS= read -r file; do
+      printf '%s\n' "${file#$ROOT/}"
+      cat "$file"
     done
-    cat "$ROOT/tooling/ios/build-engine-native.sh" "$ROOT/tooling/ios/embed-engine.sh" \
-      "$ENGINE/NodeMobile.xcframework/$SLICE/NodeMobile.framework/NodeMobile"
-  } | shasum -a 256
-)"
+  done
+  cat "$ROOT/tooling/ios/build-engine-native.sh" "$ROOT/tooling/ios/embed-engine.sh" \
+    "$ENGINE/NodeMobile.xcframework/$SLICE/NodeMobile.framework/NodeMobile"
+}
+INPUTS="$(inputs | shasum -a 256)"
 # Reuse the cached build only when the complete product set matches the hashes
 # recorded with the inputs: a deleted binary or truncated plist must rebuild,
 # not just the two addon executables this stamp used to check.
@@ -69,7 +69,7 @@ DshRequireBuiltin.framework/Info.plist"
 products() { (cd "$BUILT" && shasum -a 256 $PRODUCTS); }
 if [ ! -f "$STAMP" ] || [ "$(head -n 1 "$STAMP")" != "$INPUTS" ] ||
    [ "$(tail -n +2 "$STAMP")" != "$(products)" ]; then
-  # Xcode's environment selects its own SDK and target, which would override these.
+  # The Xcode environment selects its own SDK and target, which would override these.
   env -i PATH="$PATH" HOME="$HOME" DEVELOPER_DIR="${DEVELOPER_DIR:-}" \
     /bin/bash "$ROOT/tooling/ios/build-engine-native.sh" "$PLATFORM_NAME" "$BUILT"
   printf '%s\n%s\n' "$INPUTS" "$(products)" >"$STAMP"
@@ -95,7 +95,7 @@ cp -R "$BUILT/DshNodeHost.framework" "$FRAMEWORKS/"
 cp -R "$BUILT/DshFlock.framework" "$BUILT/DshRequireBuiltin.framework" "$FRAMEWORKS/"
 cp -R "$GUEST_BUILT/DshGuest.framework" "$GUEST_BUILT/DshGuestBridge.framework" "$FRAMEWORKS/"
 cp "$ENGINE/runtime.zip" "$RESOURCES/dsh-runtime/runtime.zip"
-# The phone tools' backend is iOS's own, so it isn't in the archive runtime/ohos composes.
+# The phone tools backend is the iOS one, so it is not in the archive runtime/ohos composes.
 mkdir -p "$RESOURCES/dsh-runtime/phone"
 for file in actions.mjs bridge.mjs plugin.mjs descriptions.mjs catalog.json; do
   cp "$ROOT/runtime/ios/phone/$file" "$RESOURCES/dsh-runtime/phone/"
