@@ -156,8 +156,13 @@ int totalAttachmentBytes(Iterable<DraftAttachment> attachments) {
 /// fits. Checked in every path that grows the tray, so repeated picks cannot
 /// pile past [maxMessageBytes] (or [limit], a smaller carrier such as the web
 /// page's composer).
-String? attachmentBudgetProblem(int heldBytes, DraftAttachment a, {int limit = maxMessageBytes}) {
-  final cap = a.path == null && limit == maxMessageBytes ? maxInMemoryMessageBytes : limit;
+String? attachmentBudgetProblem(
+  int heldBytes,
+  DraftAttachment a, {
+  int limit = maxMessageBytes,
+  bool inMemory = true,
+}) {
+  final cap = inMemory && a.path == null && limit == maxMessageBytes ? maxInMemoryMessageBytes : limit;
   return heldBytes + a.size > cap ? appL10n.stateAttachmentTotalLimit : null;
 }
 
@@ -292,7 +297,7 @@ Future<PickedAttachments> _readAttachmentFiles(
         continue;
       }
       final attachment = DraftAttachment.file(file.name, path: file.path!, size: length);
-      final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment, limit: messageBudget);
+      final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment, limit: messageBudget, inMemory: file.path == null);
       if (issue != null) {
         problem ??= issue;
       } else {
@@ -341,7 +346,7 @@ Future<PickedAttachments> _readAttachmentFiles(
       continue;
     }
     final attachment = DraftAttachment(name: file.name, bytes: bytes.takeBytes(), mediaType: mediaType);
-    final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment, limit: messageBudget);
+    final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment, limit: messageBudget, inMemory: file.path == null);
     if (issue != null) {
       problem ??= issue;
     } else {
