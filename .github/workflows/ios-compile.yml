@@ -29,8 +29,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-compile-regression-${{ inputs.regression_only }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ios-compile-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   phone-protocol:
