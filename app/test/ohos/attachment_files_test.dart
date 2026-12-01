@@ -106,7 +106,7 @@ void main() {
   test('held tray bytes and smaller attachment room are forwarded and enforced again on the stream', () async {
     await file('over-total', [1, 2, 3, 4], reportedSize: 0);
     await file('fits', [1, 2, 3]);
-    final result = await picker.pickFiles(limit: 2, heldBytes: maxInMemoryMessageBytes - 3);
+    final result = await picker.pickFiles(limit: 2, heldBytes: maxMessageBytes - 3);
     expect((calls.first.arguments as Map)['maxTotalBytes'], 3);
     expect((calls.first.arguments as Map)['limit'], 2);
     expect(result.problem, appL10n.stateAttachmentTotalLimit);

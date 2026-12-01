@@ -379,11 +379,11 @@ class OhosAttachmentPicker extends DeviceAttachmentPicker {
   @override
   Future<PickedAttachments> pickFiles({int limit = maxAttachments, int heldBytes = 0}) async {
     if (limit <= 0) return PickedAttachments(const [], problem: appL10n.chatAttachmentLimit(maxAttachments));
-    if (heldBytes >= maxInMemoryMessageBytes) return PickedAttachments(const [], problem: appL10n.stateAttachmentTotalLimit);
+    if (heldBytes >= maxMessageBytes) return PickedAttachments(const [], problem: appL10n.stateAttachmentTotalLimit);
     return _files.consume(
       limit: limit.clamp(1, maxAttachments),
       maxFileBytes: maxFileBytes,
-      maxTotalBytes: (maxInMemoryMessageBytes - heldBytes).clamp(0, maxMessageBytes),
+      maxTotalBytes: (maxMessageBytes - heldBytes).clamp(0, maxMessageBytes),
       maxImageBytes: maxImageBytes,
       allowEmpty: false,
       use: (entries) async {
@@ -400,7 +400,7 @@ class OhosAttachmentPicker extends DeviceAttachmentPicker {
             continue;
           }
           final selected = await _readAttachmentFiles(
-            [_AttachmentFileInput(entry.name, () => entry.size, entry.readAsByteStream, null)],
+            [_AttachmentFileInput(entry.name, () => entry.size, entry.readAsByteStream, entry.path)],
             limit: 1,
             heldBytes: used,
           );
@@ -430,7 +430,7 @@ class OhosAttachmentPicker extends DeviceAttachmentPicker {
         throw PlatformException(code: 'ohos_attachment_io', message: appL10n.chatOpenAttachmentFailed);
       }
       return _readAttachmentText(
-        _AttachmentFileInput(entry.name, () => entry.size, entry.readAsByteStream, null),
+        _AttachmentFileInput(entry.name, () => entry.size, entry.readAsByteStream, entry.path),
         maxBytes: maxBytes,
       );
     },

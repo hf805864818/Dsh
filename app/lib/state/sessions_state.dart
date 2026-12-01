@@ -626,12 +626,13 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     final cache = r.read(readListCacheProvider);
     final activity = cache.beginRefresh(ReadListKind.sessions, identity);
     try {
-      // Archived rows are still in session/list; know which ones before
-      // publishing the first page.
-      await _syncArchived(conn.client);
-      final sessions = await _load(r, conn.client, seq, identity);
+      // Start the list read immediately (a caller may rely on the request
+      // being issued before it awaits), and read the archived set alongside.
+      final archived = _syncArchived(conn.client);
+      await _load(r, conn.client, seq, identity);
+      await archived;
       if (r.mounted && seq == _loadSeq) {
-        state = AsyncData(sessions);
+        state = AsyncData(_visible());
         cache.finishRefresh(ReadListKind.sessions, activity);
         _appliedRefreshSeq = seq;
       }
