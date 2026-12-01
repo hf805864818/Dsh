@@ -155,7 +155,9 @@ void main() {
     final first = notifier.refresh();
     final second = notifier.refresh();
     await c.pump();
-    expect(c.read(pluginListViewProvider).readOnly, isTrue);
+    // A background refresh keeps the last confirmed list writable; only a
+    // failed read or a lost connection turns the page read-only.
+    expect(c.read(pluginListViewProvider).readOnly, isFalse);
     expect(host.requests['plugins'], hasLength(2));
     host.requests['plugins']![1].complete(ListHost.bundles('New'));
     await second;

@@ -292,7 +292,7 @@ Future<PickedAttachments> _readAttachmentFiles(
         continue;
       }
       final attachment = DraftAttachment.file(file.name, path: file.path!, size: length);
-      final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment);
+      final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment, limit: messageBudget);
       if (issue != null) {
         problem ??= issue;
       } else {
@@ -341,7 +341,7 @@ Future<PickedAttachments> _readAttachmentFiles(
       continue;
     }
     final attachment = DraftAttachment(name: file.name, bytes: bytes.takeBytes(), mediaType: mediaType);
-    final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment);
+    final issue = attachmentProblem(attachment) ?? attachmentBudgetProblem(usedBytes, attachment, limit: messageBudget);
     if (issue != null) {
       problem ??= issue;
     } else {
