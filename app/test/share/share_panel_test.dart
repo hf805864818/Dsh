@@ -232,12 +232,18 @@ Future<_Panel> _open(
 /// Lets real async work (pictures shrunk, files written, PNGs encoded) run,
 /// pumping frames in between until nothing is busy.
 Future<void> _settle(WidgetTester tester) async {
-  for (var i = 0; i < 40; i++) {
+  // Exports do their real work (image capture, encoding, file writes) outside
+  // the test clock. Wait for that work, and only stop once the busy spinner has
+  // stayed away; pumpAndSettle cannot finish while an indeterminate spinner is
+  // visible, which made this harness time out under a slow CI runner.
+  var quiet = 0;
+  for (var i = 0; i < 150; i++) {
     await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     await tester.pump(const Duration(milliseconds: 16));
-    if (i > 4 && find.byType(CircularProgressIndicator).evaluate().isEmpty) break;
+    quiet = find.byType(CircularProgressIndicator).evaluate().isEmpty ? quiet + 1 : 0;
+    if (quiet >= 10) break;
   }
-  await tester.pumpAndSettle();
+  await tester.pump(const Duration(milliseconds: 50));
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {

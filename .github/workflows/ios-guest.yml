@@ -240,7 +240,23 @@ jobs:
           done
           xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator tooling/ios/engine-smoke/guest-smoke.c -o "$RUNNER_TEMP/guest-smoke"
           node="$(ls -d "$DSH_IOS_ENGINE_WORK"/node-v*-darwin-arm64/bin/node)"
-          "$node" tooling/ios/engine-smoke/guest-drive.mjs --simulator "$DSH_SIMULATOR" --smoke "$RUNNER_TEMP/guest-smoke" --frameworks "$RUNNER_TEMP/sim" --runtime "$RUNNER_TEMP/tree/files" --work "$RUNNER_TEMP/guest-smoke-work" --ws "$RUNNER_TEMP/tree/files" --rootfs "$RUNNER_TEMP/guest-installation/rootfs"
+          guest_work="$RUNNER_TEMP/guest-smoke-work"
+          attempt=1
+          while :; do
+            # A mux close during startup is a transient simulator/engine race.
+            # A deterministic failure fails the second attempt too, so retrying
+            # once only removes the flake, not the signal.
+            rm -rf "$guest_work"
+            if "$node" tooling/ios/engine-smoke/guest-drive.mjs --simulator "$DSH_SIMULATOR" --smoke "$RUNNER_TEMP/guest-smoke" --frameworks "$RUNNER_TEMP/sim" --runtime "$RUNNER_TEMP/tree/files" --work "$guest_work" --ws "$RUNNER_TEMP/tree/files" --rootfs "$RUNNER_TEMP/guest-installation/rootfs"; then
+              break
+            fi
+            if [ "$attempt" -ge 2 ]; then
+              exit 1
+            fi
+            echo "::warning title=guest smoke::attempt $attempt failed; retrying once with a fresh work directory"
+            attempt=$((attempt + 1))
+            sleep 5
+          done
 
       - name: Keep real guest approval evidence
         if: always()

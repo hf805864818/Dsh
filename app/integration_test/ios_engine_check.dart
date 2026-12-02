@@ -23,6 +23,9 @@ Future<void> _report(String step, Map<String, Object?> data) async {
   final line = jsonEncode({'step': step, ...data});
   // The file is the primary channel; stdout is the fallback when a new iOS
   // runtime gives the app a temporary directory the Mac side cannot see.
+  // stdout is the probe's fallback when the app's temporary directory is not
+  // visible to the Mac side.
+  // ignore: avoid_print
   print('DSH_APP_CHECK $line');
   try {
     await _reports.writeAsString('$line\n', mode: FileMode.append, flush: true);

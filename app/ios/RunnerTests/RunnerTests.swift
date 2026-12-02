@@ -224,12 +224,16 @@ final class NativeToolsTests: XCTestCase {
     input.attributedContentText = NSAttributedString(string: "synthetic share")
     // Oversized rejection must not use an accepted-file slot. Duplicate names must
     // remain distinct, and the reserved manifest filename must not overwrite metadata.
+    // NSExtensionItem does not promise to keep attachments in the order they were
+    // assigned, so the oversized file gets an item of its own: extension items are
+    // collected in order even when their attachments are not.
     input.attachments = [provider(large, name: "large.bin")]
-      + (0..<10).map { provider(source, name: $0 == 0 ? "manifest.json" : "same.bin") }
+    let duplicates = NSExtensionItem()
+    duplicates.attachments = (0..<10).map { provider(source, name: $0 == 0 ? "manifest.json" : "same.bin") }
     let inbox = root.appendingPathComponent("inbox")
     let collected = expectation(description: "extension sealed files")
     let collector = ShareViewController()
-    collector.collect([input], in: inbox) { ok in
+    collector.collect([input, duplicates], in: inbox) { ok in
       XCTAssertTrue(ok)
       collected.fulfill()
     }
