@@ -232,7 +232,6 @@ jobs:
           bash tooling/ios/guest-tests/crash-channel.sh "$archive"
           # Foundation/CryptoKit + the actual I3 installer, no alternate unpacker/database builder.
           xcrun swiftc -swift-version 5 -parse-as-library app/ios/Runner/GuestRootfsArchive.swift app/ios/Runner/GuestRootfsInstaller.swift tooling/ios/engine-smoke/guest-install.swift -o "$RUNNER_TEMP/guest-install"
-          "$RUNNER_TEMP/guest-install" "$archive" "$RUNNER_TEMP/guest-installation"
           for name in DshGuest DshGuestBridge; do
             test -f "app/ios/Engine/build/iphonesimulator/guest/$name.framework/$name"
             cp -R "app/ios/Engine/build/iphonesimulator/guest/$name.framework" "$RUNNER_TEMP/sim/"
@@ -245,8 +244,11 @@ jobs:
           while :; do
             # A mux close during startup is a transient simulator/engine race.
             # A deterministic failure fails the second attempt too, so retrying
-            # once only removes the flake, not the signal.
-            rm -rf "$guest_work"
+            # once only removes the flake, not the signal. The rootfs is rebuilt
+            # too: an earlier attempt leaves /etc/dsh-smoke-root behind, which
+            # would make rootreadonly fail on the retry.
+            rm -rf "$guest_work" "$RUNNER_TEMP/guest-installation"
+            "$RUNNER_TEMP/guest-install" "$archive" "$RUNNER_TEMP/guest-installation"
             if "$node" tooling/ios/engine-smoke/guest-drive.mjs --simulator "$DSH_SIMULATOR" --smoke "$RUNNER_TEMP/guest-smoke" --frameworks "$RUNNER_TEMP/sim" --runtime "$RUNNER_TEMP/tree/files" --work "$guest_work" --ws "$RUNNER_TEMP/tree/files" --rootfs "$RUNNER_TEMP/guest-installation/rootfs"; then
               break
             fi

@@ -243,7 +243,11 @@ Future<void> _settle(WidgetTester tester) async {
     quiet = find.byType(CircularProgressIndicator).evaluate().isEmpty ? quiet + 1 : 0;
     if (quiet >= 10) break;
   }
-  await tester.pump(const Duration(milliseconds: 50));
+  if (find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
 }
 
 Future<void> _tap(WidgetTester tester, Finder finder) async {
