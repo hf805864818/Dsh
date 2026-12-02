@@ -51,12 +51,26 @@ void main() {
 
       expect(params['text'], 'hello world');
       expect(params['sessionId'], 'session-1');
+      expect(params['agentId'], 'session-1');
       expect(params['mode'], 'queue');
       expect(params['clientTimeZone'], 'Asia/Shanghai');
       expect(params['images'], hasLength(1));
       expect(params['files'], <Object?>[
         <String, Object?>{'receiptId': 'receipt-1'},
       ]);
+    });
+
+    test('preserves the addressed session across gateway versions', () {
+      final params = promptMessageParams(<String, Object?>{
+        'request': <String, Object?>{
+          'sessionId': 'session-9',
+          'content': <Object?>[
+            <String, Object?>{'type': 'text', 'text': 'hi'},
+          ],
+        },
+      });
+      expect(params['sessionId'], 'session-9');
+      expect(params['agentId'], 'session-9');
     });
 
     test('carries requestId so the Host can echo the optimistic bubble', () {

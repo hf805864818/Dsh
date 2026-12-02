@@ -194,7 +194,13 @@ const officialIndexUrl = 'https://go.dshtui.com/market/index.json';
 
 /// Where both files are read, in turn: the public bucket the Worker's cron
 /// writes (no Worker request), then the Worker.
-const officialMarketBases = ['https://dl.dshtui.com/market/', 'https://go.dshtui.com/market/'];
+const officialMarketBases = [
+  'https://dl.dshtui.com/market/',
+  'https://go.dshtui.com/market/',
+  // The Worker/bucket can be unreachable on some networks; the publishing
+  // source is the same snapshot and keeps the sections usable offline.
+  'https://ccch1mneyyy.github.io/dsh-go-market/',
+];
 
 /// How long the copy on the phone is used without asking the server.
 const officialMarketFresh = Duration(hours: 6);

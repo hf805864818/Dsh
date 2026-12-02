@@ -487,6 +487,41 @@ class DpkgStatusReader {
   }
 }
 
+/// 沙箱读不到 dpkg 数据库时的最后一份安装证据。
+///
+/// RootHide 会把包放进 `.jbroot-*`，而 App 进程未必能读那里的 dpkg 状态库；
+/// LaunchDaemon plist 是同一安装事务写入的另一个文件，通常仍可见。这里只把
+/// 「文件存在」当成已安装证据，不能证明版本，所以版本先按清单记为当前版本。
+Future<Map<String, String>?> readHostPackageReceipts(Iterable<HostPackage> packages) async {
+  final roots = <String>['/var/jb', '/'];
+  try {
+    await for (final entry in Directory('/var/containers/Bundle/Application').list(followLinks: false)) {
+      final name = entry.path.split(Platform.pathSeparator).last;
+      if (name.startsWith('.jbroot-')) roots.insert(0, entry.path);
+    }
+  } catch (_) {
+    // 读不到目录时退回固定路径。
+  }
+
+  final receipts = <String, String>{};
+  for (final package in packages) {
+    if (package.kind != HostPackageKind.deb) continue;
+    const relative = 'Library/LaunchDaemons';
+    for (final root in roots) {
+      final path = root.endsWith('/') ? '$root$relative/${package.package}.plist' : '$root/$relative/${package.package}.plist';
+      try {
+        if (await File(path).exists()) {
+          receipts[package.package] = package.version;
+          break;
+        }
+      } catch (_) {
+        // 换下一个候选路径。
+      }
+    }
+  }
+  return receipts.isEmpty ? null : receipts;
+}
+
 /// 探活的版本号；没在跑（或 token 不对）返回 null。
 ///
 /// The helper writes its token into the app's own data container. Depending
@@ -667,7 +702,13 @@ final hostPackageStatesProvider = StreamProvider.autoDispose<Map<String, HostPac
       await Future<void>.delayed(const Duration(seconds: 5));
       continue;
     }
-    final installed = await dpkg.read();
+    var installed = await dpkg.read();
+    if (installed == null) {
+      // Some sandboxed installs cannot read the dpkg database but can still see
+      // the LaunchDaemon receipt. A receipt is weaker than dpkg, but it is much
+      // better than showing an installed helper as 「待确认」/「获取」.
+      installed = await readHostPackageReceipts(catalog.packages);
+    }
     final next = <String, HostPackageState>{};
     final now = DateTime.now();
     for (final package in catalog.packages) {

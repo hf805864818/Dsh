@@ -66,7 +66,10 @@ Map<String, Object?> promptMessageParams(Map<String, Object?> args, {String? ses
   }
 
   return <String, Object?>{
+    // The gateway's message surface is agent-addressed; keep both names so the
+    // exact session is unambiguous across gateway plugin versions.
     'sessionId': ?sessionId,
+    'agentId': ?sessionId,
     // The Host echoes this back on the `user/message` event as `requestId`;
     // without it the composer's optimistic bubble never clears.
     'requestId': ?_string(request['requestId']),

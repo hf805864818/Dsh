@@ -771,7 +771,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
 
     final sessionId = await _ensureSession(isCurrent: ownsDraft);
-    if (sessionId == null || !ownsDraft() || _draftKey != sessionId) return;
+    if (sessionId == null ||
+        !ownsDraft() ||
+        _draftKey != sessionId ||
+        ref.read(currentSessionProvider) != sessionId) {
+      return;
+    }
     final chat = ref.read(chatProvider(sessionId).notifier);
     if (!ref.read(chatProvider(sessionId)).controlReady) {
       if (mode == SendMode.interrupt) return;
@@ -797,6 +802,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
     // even when the session's baseline is already available on return.
     if (!ownsDraft() ||
         _draftKey != sessionId ||
+        ref.read(currentSessionProvider) != sessionId ||
         _input.text.trim() != typed ||
         !identical(_drafts, drafts) ||
         ref.read(composerQuoteProvider)[sessionId] != quote) {

@@ -136,7 +136,14 @@ class GatewayCarrier implements DshCarrier {
     switch (endpoint) {
       case 'session/list':
         final frame = await _client.request(GatewayRequest.sessions, timeout: _or(timeout));
-        await _archiveState.ensure(supported: _client.capabilities.contains('session-archive'));
+        // The archive push is an optimization, not a prerequisite for listing.
+        // A gateway that sends it slightly late must not turn the drawer into
+        // an error; the live workspace stream applies it as soon as it lands.
+        await _archiveState.ensure(
+          supported: _client.capabilities.contains('session-archive'),
+          timeout: const Duration(seconds: 1),
+        );
+        final archiveKnown = _archiveState.known;
         final items = asGatewayMaps(frame['items']);
         _sessionCache.clear();
         for (final item in items) {
@@ -149,7 +156,7 @@ class GatewayCarrier implements DshCarrier {
         return <String, Object?>{
           'items': <Object?>[
             for (final item in items)
-              if (!_archived.contains(gatewayString(item, 'sessionId'))) item,
+              if (!archiveKnown || !_archived.contains(gatewayString(item, 'sessionId'))) item,
           ],
         };
 
@@ -1100,12 +1107,17 @@ class _GatewayMuxLink implements DshMuxLink {
 
   Future<void> _openWorkspace(String streamId, Object generation) async {
     try {
-      await _archiveState.ensure(supported: _client.capabilities.contains('session-archive'));
-      if (!_isWorkspaceOpen(streamId, generation)) return;
+      // Ask for the workspace snapshot first: the archive push can follow the
+      // request rather than the link open. Waiting for it first would deadlock
+      // a gateway that only emits archives after this request.
       final frame = await _client.request(
         GatewayRequest.workspaces,
         expect: <String>{'workspaces'},
         timeout: const Duration(seconds: 30),
+      );
+      await _archiveState.ensure(
+        supported: _client.capabilities.contains('session-archive'),
+        timeout: const Duration(seconds: 1),
       );
       if (!_isWorkspaceOpen(streamId, generation)) return;
       _emit(<String, Object?>{
@@ -1115,7 +1127,7 @@ class _GatewayMuxLink implements DshMuxLink {
           'type': 'baseline',
           'value': <String, Object?>{
             'items': frame['workspaces'] ?? frame['items'] ?? const <Object?>[],
-            'archivedSessionIds': _archived.toList(),
+            'archivedSessionIds': _archiveState.known ? _archived.toList() : const <String>[],
             'pinnedSessionIds': asGatewayStrings(frame['pinnedSessionIds'] ?? frame['pinned']),
           },
         },
@@ -1427,17 +1439,23 @@ class _GatewayArchiveState {
     if (!_ready.isCompleted) _ready.complete();
   }
 
-  Future<void> ensure({required bool supported}) async {
-    if (known) return;
+  /// Waits briefly for the archive baseline. Returning false means "not known
+  /// yet"; callers must not treat that as a protocol failure.
+  Future<bool> ensure({
+    required bool supported,
+    Duration timeout = const Duration(seconds: 1),
+  }) async {
+    if (known) return true;
     if (!supported) {
       known = true;
       complete();
-      return;
+      return true;
     }
     try {
-      await _ready.future.timeout(const Duration(seconds: 5));
+      await _ready.future.timeout(timeout);
+      return true;
     } on TimeoutException {
-      throw const DshRemoteException('gateway/archive-unavailable', '网关没有返回归档集合。');
+      return false;
     }
   }
 }
