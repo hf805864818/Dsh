@@ -9,7 +9,10 @@ import 'support/fake_remote.dart';
 
 // Public per-call deadline, below the existing 25-second health interval.
 const _callTimeout = Duration(seconds: 3);
-const _watchdog = Duration(seconds: 5);
+// The package tests run side by side with the other Dart packages on a shared
+// runner; five seconds was tight enough for a 3 MB transfer to lose the race
+// after another open had already timed out. This still fails a real hang.
+const _watchdog = Duration(seconds: 15);
 final _largeText = 'x' * (3 * 1024 * 1024);
 
 class _Deadline implements Timer {
