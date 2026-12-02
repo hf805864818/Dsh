@@ -46,6 +46,9 @@ Map<String, Object?> sessionActionParams(Map<String, Object?> args, String actio
 /// the rest at the top level.
 Map<String, Object?> promptMessageParams(Map<String, Object?> args, {String? sessionId}) {
   final request = _map(args['request']) ?? args;
+  // The dispatcher usually resolves the address first and passes it here, but
+  // mapping tests and future callers may pass the RPC payload directly.
+  final address = sessionId ?? sessionAddressId(args);
   final text = _promptText(request);
   final images = <Object?>[];
   final files = <Object?>[];
@@ -68,8 +71,8 @@ Map<String, Object?> promptMessageParams(Map<String, Object?> args, {String? ses
   return <String, Object?>{
     // The gateway's message surface is agent-addressed; keep both names so the
     // exact session is unambiguous across gateway plugin versions.
-    'sessionId': ?sessionId,
-    'agentId': ?sessionId,
+    'sessionId': ?address,
+    'agentId': ?address,
     // The Host echoes this back on the `user/message` event as `requestId`;
     // without it the composer's optimistic bubble never clears.
     'requestId': ?_string(request['requestId']),

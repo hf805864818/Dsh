@@ -702,13 +702,10 @@ final hostPackageStatesProvider = StreamProvider.autoDispose<Map<String, HostPac
       await Future<void>.delayed(const Duration(seconds: 5));
       continue;
     }
-    var installed = await dpkg.read();
-    if (installed == null) {
-      // Some sandboxed installs cannot read the dpkg database but can still see
-      // the LaunchDaemon receipt. A receipt is weaker than dpkg, but it is much
-      // better than showing an installed helper as 「待确认」/「获取」.
-      installed = await readHostPackageReceipts(catalog.packages);
-    }
+    // Some sandboxed installs cannot read the dpkg database but can still see
+    // the LaunchDaemon receipt. A receipt is weaker than dpkg, but it is much
+    // better than showing an installed helper as 「待确认」/「获取」.
+    final installed = await dpkg.read() ?? await readHostPackageReceipts(catalog.packages);
     final next = <String, HostPackageState>{};
     final now = DateTime.now();
     for (final package in catalog.packages) {

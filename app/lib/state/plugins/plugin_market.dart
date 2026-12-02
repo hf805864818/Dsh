@@ -299,15 +299,20 @@ Future<MarketCatalog> fetchOfficialMarket({MarketFileFetcher get = fetchMarketFi
     return _officialCatalog(copy.index, parseMarketSidecarText(copy.sidecar));
   }
   Object? failure;
+  // “Not published” means every source agrees the index is absent. If the
+  // bucket is offline but a later mirror answers 404, the network failure must
+  // still win over an empty market.
+  var allUnpublished = true;
   for (final base in officialMarketBases) {
     try {
       return await _readOfficial(base, get, copy);
     } on Object catch (error) {
       failure = error;
+      if (!_notPublished(error)) allUnpublished = false;
     }
   }
   if (copy != null) return _officialCatalog(copy.index, parseMarketSidecarText(copy.sidecar));
-  if (_notPublished(failure)) {
+  if (failure != null && allUnpublished) {
     return MarketCatalog(MarketIndex(url: Uri.parse(officialIndexUrl), title: LocalizedText.plain('go.dshtui.com')));
   }
   throw failure!;
