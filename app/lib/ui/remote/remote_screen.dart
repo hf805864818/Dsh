@@ -11,19 +11,19 @@ import '../../runtime/runtime_state.dart';
 import '../../state/account_api.dart' show AccountProfile;
 import '../../state/app_info.dart';
 import '../../state/connection_state.dart';
-import '../../state/gateway_hosts.dart';
+import '../../state/device_hub_state.dart';
 import '../../state/hosts_state.dart';
 import '../account/account_widgets.dart' show AccountAvatar;
 import '../common/app_dialog.dart';
 import '../common/ask_ai.dart';
 import '../common/overview_card.dart';
 import '../common/status_chip.dart';
-import '../common/list_page_row.dart';
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../web/web_view_page.dart';
+import 'devices_page.dart';
 import 'host_key_dialog.dart';
 import 'host_status.dart';
 import 'link_progress.dart';
@@ -31,7 +31,6 @@ import 'network_details_sheet.dart';
 import 'pairing_page.dart';
 import 'relay_credit.dart';
 import 'relay_login_sheet.dart';
-import 'gateway_pair_page.dart';
 import 'ssh_host_form.dart';
 import 'session_backup_page.dart';
 
@@ -59,7 +58,9 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
     // was read (it is read once at start). Signed out: nothing to do. After
     // the first frame: providers can't change while the tree builds.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(ref.read(relayAccountProvider.notifier).refresh());
+      if (!mounted) return;
+      unawaited(ref.read(hostsProvider.notifier).ready);
+      unawaited(ref.read(relayAccountProvider.notifier).refresh());
     });
   }
 
@@ -137,6 +138,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final ssh = ref.watch(hostsProvider.select((s) => s.ssh));
+    final readFailed = ref.watch(hostsProvider.select((s) => s.readError != null));
     final active = ref.watch(activeHostProvider);
     final (signedIn, refreshing) = ref.watch(
       relayAccountProvider.select((a) => (a.value?.signedIn ?? false, a.value?.refreshing ?? false)),
@@ -162,6 +164,14 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
           title: l10n.remoteSshHosts,
           footer: Text(l10n.remoteSshRequirements),
           children: [
+            if (readFailed)
+              SettingsTile(
+                key: const ValueKey('retry-ssh-host-list'),
+                icon: AppIcons.refresh,
+                title: l10n.commonRetry,
+                subtitle: l10n.commonFailedTryAgain,
+                onTap: () => unawaited(ref.read(hostsProvider.notifier).ready),
+              ),
             for (final h in ssh)
               _SshRow(
                 config: h,
@@ -175,33 +185,6 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
               spot: Spots.addSshHost,
               subtitle: ssh.isEmpty ? l10n.remoteSshDirect : null,
               onTap: () => unawaited(_addSsh()),
-            ),
-          ],
-        ),
-        // Paired mobile gateways. The 1.4 sync dropped this section from the
-        // remote page as well, which left 手机网关 reachable from nowhere.
-        SettingsSection(
-          title: '手机网关',
-          footer: const Text('电脑上装好 dsh-plugin-mobile-gateway 并启动，然后粘贴它给出的配对码。'),
-          children: [
-            // ListPageRow, not SettingsTile: every SettingsTile belongs to the
-            // settings index and must carry a `spot`, and this page's gateway
-            // rows are section content, not search destinations.
-            for (final g in ref.watch(gatewayHostsProvider.select((s) => s.hosts)))
-              ListPageRow(
-                icon: AppIcons.cloud,
-                title: g.name,
-                subtitle: '网关 · ${g.url}',
-                trailing: active == HostRef.gateway(g.id, name: g.name)
-                    ? const Icon(AppIcons.selected, size: 20)
-                    : null,
-                onTap: () => unawaited(_use(HostRef.gateway(g.id, name: g.name))),
-              ),
-            ListPageRow(
-              icon: AppIcons.add,
-              title: '添加手机网关（配对码）',
-              subtitle: '不经第三方账号，直连自己电脑上的网关',
-              onTap: () => unawaited(GatewayPairPage.open(context)),
             ),
           ],
         ),
@@ -236,6 +219,14 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
               spot: Spots.remoteSessionBackup,
               onTap: () => push(const SessionBackupPage()),
             ),
+            if (ref.watch(deviceHubProvider).value != null)
+              SettingsTile(
+                icon: AppIcons.remoteHosts,
+                tinted: false,
+                title: l10n.devicesTitle,
+                subtitle: l10n.devicesEntryHint,
+                onTap: () => push(const DevicesPage()),
+              ),
             SettingsTile(
               icon: AppIcons.webConsole,
               tinted: false,

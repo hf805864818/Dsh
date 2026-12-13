@@ -4,9 +4,9 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../plugins/native/native_state.dart';
-import '../../state/host_packages.dart';
 import '../../state/plugins_state.dart';
 import '../common/feature_tile.dart';
 import '../common/list_page_row.dart';
@@ -16,6 +16,7 @@ import '../features/feature_kit.dart';
 import '../features/feature_widgets.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'connectors_page.dart';
 import 'plugin_actions.dart';
 import 'plugin_detail_sheet.dart';
 import 'plugin_widgets.dart';
@@ -104,7 +105,10 @@ class _InstalledPluginsSliverState extends ConsumerState<InstalledPluginsSliver>
     final pending = [
       for (final job in jobs.values)
         if (!view.readOnly &&
-            job.isActive &&
+            (job.isActive ||
+                (job.request.localArchive &&
+                    job.phase == PluginInstallPhase.failed &&
+                    job.failure?.canApproveBuilds == true)) &&
             !listed.contains(job.request.name) &&
             matches([job.request.name, ?job.request.title]))
           job,
@@ -123,7 +127,7 @@ class _InstalledPluginsSliverState extends ConsumerState<InstalledPluginsSliver>
             onClear: () => setState(_search.clear),
           ),
         ),
-        InstalledHostPackagesCard(onBrowse: widget.onBrowse),
+        if (terms.isEmpty && !view.readOnly) const ConnectorsEntry(),
         if (terms.isNotEmpty && installed.isEmpty && official.isEmpty && pending.isEmpty)
           FeatureMessage(icon: AppIcons.noResults, title: readListHeading(l10n.pluginsNoMatchingPlugins, view.status)),
         if (terms.isEmpty && installed.isEmpty && pending.isEmpty)
@@ -191,7 +195,7 @@ class BundleTile extends ConsumerWidget {
         !readOnly &&
         !ref.read(pluginListViewProvider).readOnly &&
         (ref.read(installedPluginsProvider).value?.any((b) => identical(b, bundle)) ?? false);
-    final summary = bundle.summary();
+    final summary = bundle.summary(ref.watch(nativeLocaleProvider));
     final switchable = bundle.readOnlyReason == null && (bundle.installed || bundle.optional);
     final running = job?.isActive ?? false;
     // The official market's entry: a newer pinned version, or this one withdrawn.
@@ -229,11 +233,13 @@ class BundleTile extends ConsumerWidget {
     } else if (switchable || readOnly && (bundle.installed || bundle.optional)) {
       trailing = Switch.adaptive(
         value: bundle.enabled,
-        onChanged: readOnly
-            ? null
-            : (v) {
-                if (currentBundle()) unawaited(togglePluginBundle(context, bundle, v));
-              },
+        onChanged: feelToggle(
+          readOnly
+              ? null
+              : (v) {
+                  if (currentBundle()) unawaited(togglePluginBundle(context, bundle, v));
+                },
+        ),
       );
     }
 
@@ -244,7 +250,7 @@ class BundleTile extends ConsumerWidget {
     return Semantics(
       button: !readOnly,
       child: ListPageRow(
-        leading: PluginAvatar(name: bundle.name, title: title, icon: bundle.meta?.icon),
+        leading: ExcludeSemantics(child: PluginAvatar(name: bundle.name, title: title, icon: bundle.meta?.icon)),
         leadingWidth: 40,
         title: title,
         titleStyle: pluginRowTitle(context),
@@ -274,20 +280,23 @@ class _PendingTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final title = job.request.title ?? job.request.name;
+    final awaitingApproval = job.phase == PluginInstallPhase.failed;
     return ListPageRow(
       leading: PluginAvatar(name: job.request.name, title: title),
       leadingWidth: 40,
       title: title,
       titleStyle: pluginRowTitle(context),
       subtitle: job.phaseLabel,
-      trailing: job.cancellable
+      trailing: awaitingApproval || job.cancellable
           ? TextButton(
               style: TextButton.styleFrom(
                 visualDensity: VisualDensity.compact,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              onPressed: () => unawaited(ref.read(pluginInstallsProvider.notifier).cancel(job.request.name)),
-              child: Text(l10n.commonCancel),
+              onPressed: awaitingApproval
+                  ? () => unawaited(approveBuildsAndRetry(context, job))
+                  : () => unawaited(ref.read(pluginInstallsProvider.notifier).cancel(job.request.name)),
+              child: Text(awaitingApproval ? l10n.hubPluginAllowBuilds : l10n.commonCancel),
             )
           : const SizedBox.square(
               dimension: 18,
@@ -329,134 +338,4 @@ class _Footnote extends StatelessWidget {
       child: Text(text, style: theme.textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary)),
     );
   }
-}
-
-
-/// 「已安装」页里的系统组件：dpkg 里真的装了的 .deb 包（root helper 等）。
-/// 没装的包不在这里显示，避免和市场页重复。
-class InstalledHostPackagesCard extends ConsumerStatefulWidget {
-  const InstalledHostPackagesCard({super.key, required this.onBrowse});
-
-  /// 切到市场页（那里能更新/重装）。
-  final VoidCallback onBrowse;
-
-  @override
-  ConsumerState<InstalledHostPackagesCard> createState() => _InstalledHostPackagesCardState();
-}
-
-class _InstalledHostPackagesCardState extends ConsumerState<InstalledHostPackagesCard> {
-  @override
-  Widget build(BuildContext context) {
-    // One dpkg/probe stream feeds both this card and the market card, so
-    // 「已安装」 and 「获取」 can never disagree about the same package.
-    final snapshot = ref.watch(hostPackagesProvider);
-    final catalog = snapshot.value;
-    final offline = catalog?.source == 'asset';
-    final stateRead = ref.watch(hostPackageStatesProvider);
-    final states = stateRead.value;
-    final packages = [
-      for (final package in catalog?.packages ?? const <HostPackage>[])
-        if (package.kind == HostPackageKind.deb) package,
-    ];
-    final listed = <(HostPackage, HostPackageState)>[
-      for (final package in packages)
-        if (states?[package.id] case final state?)
-          if (state.isInstalled ||
-              state.status == HostPackageStatus.orphaned ||
-              state.status == HostPackageStatus.unknown)
-            (package, state),
-    ];
-
-    // 系统组件这一组永远出现：装没装、判不判得出来，用户都要看得见。
-    final children = <Widget>[];
-    if (catalog == null || states == null) {
-      children.add(
-        ListPageRow(
-          leading: const SizedBox.square(
-            dimension: 40,
-            child: Icon(AppIcons.refresh, size: 20),
-          ),
-          leadingWidth: 40,
-          title: '正在检查',
-          titleStyle: pluginRowTitle(context),
-          subtitle: snapshot.hasError || stateRead.hasError ? '清单读取失败，点这里重试' : '读取本地 helper 状态',
-          trailing: snapshot.hasError || stateRead.hasError
-              ? TextButton(
-                  onPressed: () {
-                    if (snapshot.hasError) ref.invalidate(hostPackagesProvider);
-                    if (stateRead.hasError) ref.invalidate(hostPackageStatesProvider);
-                  },
-                  child: const Text('重试'),
-                )
-              : null,
-          onTap: snapshot.hasError || stateRead.hasError
-              ? () {
-                  if (snapshot.hasError) ref.invalidate(hostPackagesProvider);
-                  if (stateRead.hasError) ref.invalidate(hostPackageStatesProvider);
-                }
-              : null,
-        ),
-      );
-    } else if (listed.isEmpty) {
-      children.add(
-        ListPageRow(
-          leading: packages.isEmpty
-              ? const SizedBox.square(dimension: 40)
-              : PluginAvatar(name: packages.first.id, title: packages.first.title, size: 40),
-          leadingWidth: 40,
-          title: packages.isEmpty ? '清单里还没有系统组件' : packages.first.label,
-          titleStyle: pluginRowTitle(context),
-          subtitle: packages.isEmpty ? '清单决定这里显示什么' : '未安装 · 点这里去插件市场获取',
-          trailing: packages.isEmpty ? null : const PluginBadge('未安装', tone: PluginBadgeTone.neutral),
-          onTap: widget.onBrowse,
-        ),
-      );
-    } else {
-      for (final (package, state) in listed) {
-        children.add(
-          ListPageRow(
-            leading: PluginAvatar(name: package.id, title: package.title, size: 40),
-            leadingWidth: 40,
-            title: package.label,
-            titleStyle: pluginRowTitle(context),
-            subtitle: _subtitle(package, state),
-            trailing: _trailing(state, offline),
-            onTap: widget.onBrowse,
-          ),
-        );
-      }
-    }
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: ListPageCard(title: '系统组件', children: children),
-    );
-  }
-
-  String _subtitle(HostPackage package, HostPackageState state) {
-    final version = state.installedVersion ?? state.runningVersion ?? '未知';
-    return switch (state.status) {
-      HostPackageStatus.installed => state.runningVersion == null ? '版本 $version · 未运行' : '版本 $version · 运行中',
-      HostPackageStatus.outdated => '已装 ${state.installedVersion} · 可更新到 ${package.version}',
-      HostPackageStatus.orphaned => '包已卸载，进程残留（${state.runningVersion ?? '版本未知'}）',
-      HostPackageStatus.notInstalled => '未安装',
-      HostPackageStatus.unknown => '状态待确认',
-    };
-  }
-
-  Widget _trailing(HostPackageState state, bool offline) => Row(
-    mainAxisSize: MainAxisSize.min,
-    spacing: 4,
-    children: [
-      if (offline) const PluginBadge('离线清单', tone: PluginBadgeTone.warning),
-      if (state.status == HostPackageStatus.outdated)
-        const PluginBadge('可更新', tone: PluginBadgeTone.warning)
-      else if (state.status == HostPackageStatus.orphaned)
-        const PluginBadge('残留进程', tone: PluginBadgeTone.danger)
-      else if (state.status == HostPackageStatus.installed)
-        const PluginBadge('已安装', tone: PluginBadgeTone.official)
-      else
-        const PluginBadge('待确认', tone: PluginBadgeTone.warning),
-    ],
-  );
 }

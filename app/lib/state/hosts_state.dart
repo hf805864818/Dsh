@@ -24,8 +24,8 @@ export '../remote/ssh/ssh_transport.dart' show PresentedHostKey;
 export '../remote/relay/relay_backend.dart' show RelayHost, RelayTrust, RelayUser;
 export '../remote/ssh/ssh_host_config.dart';
 
-/// The kinds of DSH host the app can talk to.
-enum HostKind { local, ssh, relay, gateway }
+/// The three kinds of DSH host the app can talk to.
+enum HostKind { local, ssh, relay }
 
 /// Identifies a host: the on-device engine, a saved SSH host, or a relay
 /// (ds-harness-remote) device. Equality is by kind + id; [name] is only a
@@ -38,9 +38,6 @@ class HostRef {
   const HostRef.ssh(String id) : this._(HostKind.ssh, id);
 
   const HostRef.relay(String id, {String? name}) : this._(HostKind.relay, id, name);
-
-  /// A paired Mobile Gateway (dsh-plugin-mobile-gateway → /ws/mobile).
-  const HostRef.gateway(String id, {String? name}) : this._(HostKind.gateway, id, name);
 
   final HostKind kind;
   final String id;
@@ -61,7 +58,6 @@ class HostRef {
       return switch (map['kind']) {
         'ssh' => HostRef.ssh(id),
         'relay' => HostRef.relay(id, name: name is String ? name : null),
-        'gateway' => HostRef.gateway(id, name: name is String ? name : null),
         _ => local,
       };
     } catch (_) {
@@ -84,7 +80,6 @@ String hostLabel(HostKind kind, String? name) => switch (kind) {
   HostKind.local => appL10n.commonThisPhone,
   HostKind.ssh => '${_short(name ?? appL10n.stateSshHost)} · SSH',
   HostKind.relay => appL10n.stateHostRemoteLabel(_short(name ?? appL10n.commonRemoteHost)),
-  HostKind.gateway => appL10n.stateHostRemoteLabel(_short(name ?? appL10n.commonRemoteHost)),
 };
 
 String _short(String name) {
@@ -100,10 +95,11 @@ final secretStoreProvider = Provider<SecretStore>((ref) => SecureSecretStore());
 // ── Saved SSH hosts ──────────────────────────────────────────────────────────
 
 class HostsState {
-  const HostsState({this.ssh = const [], this.loaded = false});
+  const HostsState({this.ssh = const [], this.loaded = false, this.readError});
 
   final List<SshHostConfig> ssh;
   final bool loaded;
+  final AsyncError<Never>? readError;
 
   SshHostConfig? sshById(String id) {
     for (final h in ssh) {
@@ -118,31 +114,47 @@ class HostsController extends Notifier<HostsState> {
   static const prefsKey = 'remote_ssh_hosts';
 
   SecretStore get _secrets => ref.read(secretStoreProvider);
-  late Future<void> _loaded;
+  Future<void>? _loadAttempt;
 
   @override
   HostsState build() {
-    _loaded = _load();
+    _loadAttempt = _load();
     return const HostsState();
   }
 
-  /// Completes once the saved list has been read (writes wait for it, so an
-  /// early save can't clobber what's on disk).
-  Future<void> get ready => _loaded;
+  /// Shares the current read. A failed read is retried on the next request.
+  Future<void> get ready => _loadAttempt ??= _load();
 
   Future<void> _load() async {
+    final owner = ref;
+    final String? raw;
+    try {
+      raw = (await SharedPreferences.getInstance()).getString(prefsKey);
+    } catch (error, stack) {
+      // An unreadable store may still contain hosts. Keep that distinct from a missing host.
+      if (owner.mounted) {
+        _loadAttempt = null;
+        state = HostsState(readError: AsyncError(error, stack));
+      }
+      return;
+    }
+
     var hosts = const <SshHostConfig>[];
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(prefsKey);
       if (raw != null) {
         final list = jsonDecode(raw);
         if (list is List) hosts = list.map(SshHostConfig.fromJson).whereType<SshHostConfig>().toList();
       }
     } catch (_) {
-      // No preferences backend (tests) or a corrupt entry: start empty.
+      // Keep the existing fallback for corrupt JSON in a readable store.
     }
-    state = HostsState(ssh: hosts, loaded: true);
+    if (owner.mounted) state = HostsState(ssh: hosts, loaded: true);
+  }
+
+  Future<bool> _waitForSnapshot() async {
+    final owner = ref;
+    await ready;
+    return owner.mounted && state.loaded;
   }
 
   Future<bool> _persist(List<SshHostConfig> hosts) async {
@@ -161,7 +173,11 @@ class HostsController extends Notifier<HostsState> {
   /// Returns the preferences write result. A false result does not undo the
   /// in-memory config or any completed secret operations.
   Future<bool> saveSsh(SshHostConfig config, {SshSecrets? secrets}) async {
-    await _loaded;
+    if (!await _waitForSnapshot()) return false;
+    return _saveLoaded(config, secrets: secrets);
+  }
+
+  Future<bool> _saveLoaded(SshHostConfig config, {SshSecrets? secrets}) async {
     ref.read(readListCredentialEpochProvider.notifier).advance();
     if (secrets != null) await _writeSecrets(config, secrets);
     final hosts = [...state.ssh];
@@ -201,11 +217,13 @@ class HostsController extends Notifier<HostsState> {
     );
   }
 
-  Future<SshSecrets> loadSecrets(String id) async {
+  /// Editors need a complete read before writing the loaded credentials back.
+  Future<SshSecrets> loadSecrets(String id, {bool throwOnReadError = false}) async {
     Future<String?> get(String key) async {
       try {
         return await _secrets.read(key);
       } catch (_) {
+        if (throwOnReadError) rethrow;
         return null;
       }
     }
@@ -219,9 +237,10 @@ class HostsController extends Notifier<HostsState> {
   }
 
   /// Removes the host and its secrets; switches back to 本机 if it was active.
-  Future<void> removeSsh(String id) async {
-    await _loaded;
-    await _persist([...state.ssh.where((h) => h.id != id)]);
+  /// Returns whether the host list was saved; credential cleanup remains best effort.
+  Future<bool> removeSsh(String id) async {
+    if (!await _waitForSnapshot()) return false;
+    final saved = await _persist([...state.ssh.where((h) => h.id != id)]);
     for (final key in [
       SshSecrets.passwordKey(id),
       SshSecrets.privateKeyKey(id),
@@ -233,20 +252,23 @@ class HostsController extends Notifier<HostsState> {
       } catch (_) {}
     }
     unawaited(ref.read(activeHostProvider.notifier).forget((h) => h == HostRef.ssh(id)));
+    return saved;
   }
 
   /// Trust on first use: remembers the key the person accepted.
   Future<void> pinHostKey(String id, PresentedHostKey key) async {
+    if (!await _waitForSnapshot()) return;
     final host = state.sshById(id);
     if (host == null) return;
-    await saveSsh(host.copyWith(hostKeyType: () => key.type, hostKeyFingerprint: () => key.fingerprint));
+    await _saveLoaded(host.copyWith(hostKeyType: () => key.type, hostKeyFingerprint: () => key.fingerprint));
   }
 
   /// Forgets the pinned key (after the person confirmed the machine changed).
   Future<void> resetHostKey(String id) async {
+    if (!await _waitForSnapshot()) return;
     final host = state.sshById(id);
     if (host == null) return;
-    await saveSsh(host.copyWith(hostKeyType: () => null, hostKeyFingerprint: () => null));
+    await _saveLoaded(host.copyWith(hostKeyType: () => null, hostKeyFingerprint: () => null));
   }
 }
 

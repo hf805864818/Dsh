@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
 import '../remote/link_status.dart';
-import '../remote/gateway/gateway_host_link.dart';
 import '../remote/network_watch.dart';
 import '../remote/relay/relay_backend.dart';
 import '../remote/ssh/ssh_link.dart';
@@ -16,7 +15,6 @@ import '../runtime/container_paths.dart';
 import 'workspaces_state.dart';
 import '../runtime/runtime_state.dart';
 import '../usage/usage_stats.dart';
-import 'gateway_hosts.dart';
 import 'hosts_state.dart';
 import 'permission_default_repair.dart';
 import 'provider_backend.dart';
@@ -221,20 +219,6 @@ final hostLinkProvider = Provider.autoDispose.family<HostLink?, HostRef>((ref, h
       _observeRemoteLink(ref, link, host.kind);
       ref.onDispose(() => unawaited(link.close()));
       return link;
-    case HostKind.gateway:
-      final gatewayConfig = ref.watch(gatewayHostsProvider.select((s) => s.byId(host.id)));
-      if (gatewayConfig == null) return null;
-      final gatewaySecrets = ref.read(secretStoreProvider);
-      final gatewayLink = GatewayHostLink(
-        config: gatewayConfig,
-        loadToken: () => gatewaySecrets.read(gatewayConfig.secretKey),
-      );
-      ref.listen(gatewayHostsProvider.select((s) => s.byId(host.id)), (_, next) {
-        if (next != null) gatewayLink.updateConfig(next);
-      });
-      _observeRemoteLink(ref, gatewayLink, host.kind);
-      ref.onDispose(() => unawaited(gatewayLink.close()));
-      return gatewayLink;
     case HostKind.relay:
       final backend = ref.watch(relayBackendProvider);
       final link = RelayHostLink(
@@ -319,7 +303,6 @@ final hostNameProvider = Provider.autoDispose.family<String?, HostRef>((ref, hos
     HostKind.local => appL10n.commonThisPhone,
     HostKind.ssh => ref.watch(hostsProvider.select((s) => s.sshById(host.id)?.name)),
     HostKind.relay => ref.watch(relayAccountProvider.select((a) => a.value?.hostById(host.id)?.name)) ?? host.name,
-    HostKind.gateway => ref.watch(gatewayHostsProvider.select((s) => s.byId(host.id)?.name)) ?? host.name,
   };
 });
 
@@ -382,6 +365,11 @@ class RemoteConnectionController extends AsyncNotifier<HostConnection?> {
 
   /// Gives up any backoff and connects again now.
   void retry() {
+    if (host.kind == HostKind.ssh && !ref.read(hostsProvider).loaded) {
+      // Loading the config makes the current observer build the matching link.
+      unawaited(ref.read(hostsProvider.notifier).ready);
+      return;
+    }
     final link = ref.read(hostLinkProvider(host));
     if (link == null) return;
     final phase = link.status.phase;
@@ -616,11 +604,9 @@ AsyncValue<HostConnection?> _connectionForHost(Ref ref, HostRef host) {
       final known = ref.watch(hostsProvider.select((s) => !s.loaded || s.sshById(host.id) != null));
       if (!known) return ref.watch(localConnectionProvider);
       final loaded = ref.watch(hostsProvider.select((s) => s.loaded));
-      if (!loaded) return const AsyncLoading();
+      if (!loaded) return ref.watch(hostsProvider.select((s) => s.readError)) ?? const AsyncLoading();
       return ref.watch(remoteConnectionProvider(host));
     case HostKind.relay:
-      return ref.watch(remoteConnectionProvider(host));
-    case HostKind.gateway:
       return ref.watch(remoteConnectionProvider(host));
   }
 }

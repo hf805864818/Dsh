@@ -51,7 +51,6 @@ IconData hostKindIcon(HostKind kind) => switch (kind) {
   HostKind.local => AppIcons.thisPhone,
   HostKind.ssh => AppIcons.sshHost,
   HostKind.relay => AppIcons.computer,
-  HostKind.gateway => AppIcons.computer,
 };
 
 /// Identity tint per kind (one of the 8 fixed pairs), so rows read as a set.
@@ -59,5 +58,4 @@ int hostKindTint(HostKind kind) => switch (kind) {
   HostKind.local => 0,
   HostKind.ssh => 6,
   HostKind.relay => 1,
-  HostKind.gateway => 1,
 };

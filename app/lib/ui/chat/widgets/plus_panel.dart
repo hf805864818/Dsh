@@ -1,5 +1,4 @@
-// The composer's ＋ panel (docs/design/settings-ia.md §4.4, media-generation
-// §4.2): the attachment tiles (相册 · 拍照 · 文件, and 生成 where the host can
+// The composer's ＋ panel: the attachment tiles (相册 · 拍照 · 文件, and 生成 where the host can
 // generate), then what applies to this conversation (本对话: permissions and
 // plan mode) and, while phone control is on, how it confirms.
 //
@@ -18,9 +17,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../plugins/native/native_model.dart';
 import '../../../plugins/native/native_state.dart';
@@ -31,7 +30,6 @@ import '../../../state/connection_state.dart';
 import '../../../state/features_state.dart';
 import '../../../state/hosts_state.dart';
 import '../../../state/phone_state.dart';
-import '../../../state/privilege_state.dart';
 import '../../../state/session_modes.dart';
 import '../../../state/settings_state.dart';
 import '../../../state/system_actions_state.dart';
@@ -44,7 +42,6 @@ import '../../features/feature_format.dart';
 import '../../features/permission_page.dart' show confirmPermission, writePermissionDefault;
 import '../../phone/phone_control_screen.dart' show PhoneConfirmModeText;
 import '../../phone/system_actions_page.dart';
-import '../../privilege/privilege_failure_sheet.dart' show PrivilegeFailureChoice, showPrivilegeFailureSheet;
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../new_chat_options.dart' show effectiveNewChatPermission;
@@ -312,7 +309,7 @@ class _PlanModeRowState extends ConsumerState<PlanModeRow> {
 
   Future<void> _togglePlan(bool next) async {
     if (_busy) return;
-    HapticFeedback.selectionClick();
+    Feel.toggle(next);
     setState(() {
       _busy = true;
       _plan = next;
@@ -403,78 +400,11 @@ class _SessionPermissionPageState extends ConsumerState<SessionPermissionPage> {
   String? _picked;
   bool _busy = false;
 
-  /// 完全权限 is the app's own switch on top of the preset: the host mounts
-  /// the host root at /host, so it also needs a re-signed build.
-  static const _fullAccess = 'danger-full-access';
-
   void _toast(String text) => ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _pick(String value, String? current) async {
     if (_busy || value == current) return;
     if (!await confirmPermission(context, value) || !mounted) return;
-    final privilege = ref.read(privilegeControllerProvider.notifier);
-    final view = ref.read(privilegeControllerProvider);
-
-    if (value == _fullAccess) {
-      // 完全权限 is two things and they are independent: the DSH preset (no
-      // approval prompts) and, where the build supports it, the host root mounted
-      // at /host. The preset is the part this panel has always run, so it runs
-      // first — a host that cannot mount must not leave the conversation without
-      // the permission it did ask for and does get.
-      setState(() => _busy = true);
-      final commandOk = await ref.read(chatProvider(widget.sessionId).notifier).runCommand('/permission $value');
-      if (!mounted) return;
-      ref.invalidate(permissionStateProvider(widget.sessionId));
-      final settings = ref.read(settingsProvider);
-      final enabled = await privilege.enable(
-        widget.sessionId,
-        phoneStorage: settings.phoneStorage,
-        visualReplies: settings.visualReplies,
-      );
-      if (!mounted) return;
-      if (!enabled) {
-        setState(() => _busy = false);
-        final failed = ref.read(privilegeControllerProvider);
-        if (failed.phase == PrivilegePhase.sandboxed) {
-          // Not re-signed: the sheet names that step (probe_denied).
-          await showPrivilegeFailureSheet(context, stage: 'probe_denied', message: failed.message);
-        } else if (failed.failureStage == 'mount_disabled') {
-          // The preset is on; only the host mount is unavailable. Say so once,
-          // without blocking, and leave the conversation usable.
-          _toast(failed.message ?? '宿主挂载在当前构建中不可用，已按普通模式继续');
-        } else if (failed.failureStage case final stage?) {
-          final choice = await showPrivilegeFailureSheet(
-            context,
-            stage: stage,
-            errno: failed.errno,
-            message: failed.message,
-          );
-          if (choice == PrivilegeFailureChoice.retry) await _pick(value, current);
-        } else {
-          // Another conversation owns the mode; there is nothing to retry.
-          _toast(failed.message ?? '请先结束当前全权限会话');
-        }
-        if (!commandOk) _toast('权限命令没有生效，请重试');
-        setState(() => _picked = commandOk ? value : null);
-        return;
-      }
-      // Enabled. The preset ran at the top of this branch, so fall through no
-      // further: the shared tail below sends `/permission $value` again, and one
-      // tap must send it once.
-      setState(() {
-        _busy = false;
-        _picked = commandOk ? value : null;
-      });
-      if (!commandOk) _toast('权限命令没有生效，请重试');
-      return;
-    } else if (privilege.fullAccessSessionId == widget.sessionId) {
-      // Leaving 完全权限 takes the mounts down with the preset.
-      await privilege.disable();
-      if (!mounted) return;
-    } else if (view.phase == PrivilegePhase.enabling || view.phase == PrivilegePhase.disabling) {
-      return;
-    }
-
     setState(() {
       _busy = true;
       _picked = value;
@@ -537,11 +467,6 @@ class _SessionPermissionPageState extends ConsumerState<SessionPermissionPage> {
       final revision = state.defaultRevision;
       final canDefault =
           current != null && current != effectiveDefault && revision != null && defaults.any((o) => o.value == current);
-      // 完全权限 is also the host's mounts: the row says so while this
-      // conversation owns them.
-      final privilege = ref.watch(privilegeControllerProvider);
-      final hostFull =
-          privilege.active && ref.read(privilegeControllerProvider.notifier).fullAccessSessionId == widget.sessionId;
       body = Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -554,13 +479,11 @@ class _SessionPermissionPageState extends ConsumerState<SessionPermissionPage> {
                   inMutuallyExclusiveGroup: true,
                   child: ListPageRow(
                     title: permissionName(o.value, o.name),
-                    subtitle: o.value == _fullAccess && hostFull
-                        ? '完全权限 · 宿主可读写'
-                        : permissionHint(o.value, o.description),
+                    subtitle: permissionHint(o.value, o.description),
                     onTap: _busy ? null : () => unawaited(_pick(o.value, current)),
                     trailing: o.value == current
                         ? Icon(AppIcons.selected, size: 22, color: theme.colorScheme.primary)
-                        : o.value == _fullAccess
+                        : o.value == 'danger-full-access'
                         ? Icon(AppIcons.permissionRisky, size: 18, color: dsh.warning)
                         : const SizedBox.square(dimension: 22),
                   ),
