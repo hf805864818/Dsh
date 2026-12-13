@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/chat_state.dart';
 import '../common/app_sheet.dart';
@@ -139,6 +140,7 @@ class _ToolStep extends StatelessWidget {
         view.phoneResult!.word,
         view.phoneResult!.isFault ? dsh.danger : dsh.textTertiary,
       ),
+      ToolStatus.succeeded when view.searchIncomplete => (l10n.activityStepIncomplete, dsh.warning),
       ToolStatus.succeeded => (l10n.activityStepSuccess, dsh.success),
       ToolStatus.failed when view.sandboxBlocked => (l10n.activityStepNeedsPermission, dsh.textTertiary),
       ToolStatus.failed => (l10n.commonFailed, dsh.danger),
@@ -256,7 +258,7 @@ class _ToolStep extends StatelessWidget {
         );
       }
     }
-    final result = tool.resultText.trimRight();
+    final result = view.shownResultText.trimRight();
     if (result.isNotEmpty) {
       // A phone tool's reported outcome that isn't a fault (HarmonyOS) isn't an error.
       final fault = view.phoneResult?.isFault ?? true;
@@ -698,7 +700,7 @@ class CodeSection extends StatelessWidget {
               style: IconButton.styleFrom(minimumSize: const Size(40, 40), foregroundColor: dsh.textTertiary),
               onPressed: () async {
                 final messenger = ScaffoldMessenger.maybeOf(context);
-                HapticFeedback.lightImpact();
+                Feel.tap();
                 await Clipboard.setData(ClipboardData(text: text));
                 messenger?.showBriefNotice(l10n.activityStepCopiedSection(title));
               },

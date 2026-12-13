@@ -9,6 +9,7 @@ import '../../runtime/runtime_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/gateway_hosts.dart';
 import '../../state/hosts_state.dart';
+import '../../state/slim_mode_state.dart';
 import '../common/app_sheet.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/status_chip.dart';
@@ -74,6 +75,7 @@ class HostChip extends ConsumerWidget {
 /// with its state; picking one makes it active. [onManage] opens the remote
 /// page.
 Future<void> showHostSheet(BuildContext context, {required VoidCallback onManage}) {
+  unawaited(ProviderScope.containerOf(context, listen: false).read(hostsProvider.notifier).ready);
   return showAppSheet<void>(context, isScrollControlled: true, builder: (sheet) => HostSheet(onManage: onManage));
 }
 
@@ -90,6 +92,7 @@ class HostSheet extends ConsumerWidget {
     final gateways = ref.watch(gatewayHostsProvider.select((s) => s.hosts));
     final account = ref.watch(relayAccountProvider).value;
     final relayHosts = account?.signedIn == true ? account!.hosts : const <RelayHost>[];
+    final companion = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.companion)));
 
     Future<void> pick(HostRef host) async {
       if (host == active) {
@@ -177,17 +180,20 @@ class HostSheet extends ConsumerWidget {
               SheetGroup(
                 margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                 children: [
-                  SettingsTile(
-                    icon: AppIcons.pet,
-                    tinted: false,
-                    title: l10n.companionTitle,
-                    subtitle: l10n.companionEntrySubtitle,
-                    onTap: () {
-                      final navigator = Navigator.of(context);
-                      navigator.pop();
-                      unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true))));
-                    },
-                  ),
+                  if (companion)
+                    SettingsTile(
+                      icon: AppIcons.pet,
+                      tinted: false,
+                      title: l10n.companionTitle,
+                      subtitle: l10n.companionEntrySubtitle,
+                      onTap: () {
+                        final navigator = Navigator.of(context);
+                        navigator.pop();
+                        unawaited(
+                          navigator.push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true))),
+                        );
+                      },
+                    ),
                   SettingsTile(
                     icon: ssh.isEmpty && relayHosts.isEmpty && gateways.isEmpty ? AppIcons.add : AppIcons.configure,
                     tinted: false,

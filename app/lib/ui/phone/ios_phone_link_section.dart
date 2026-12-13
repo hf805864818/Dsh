@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../phone/ios_phone_link.dart';
 import '../../state/ios_phone_link_state.dart';
@@ -131,13 +132,24 @@ class PhoneLinkSection extends ConsumerWidget {
       paired || status.enabled ? l10n.iosPhoneLinkEnableHint : l10n.iosPhoneLinkErrorPairingRequired,
     );
     final checkLine = pick(
-      failureFor({PhoneLinkStep.check, PhoneLinkStep.mount}),
+      failureFor({PhoneLinkStep.check}),
       checked
           ? (status.lastCheckCapabilities['touch'] == false ? l10n.iosPhoneLinkReadOnly : l10n.iosPhoneLinkChecked)
           : l10n.iosPhoneLinkCheckHint,
     );
     final canCheck = status.enabled && paired && !busy && !faulted;
     final mounted = status.lastCheckChecks['ddiMounted'] ?? false;
+    final ddiCached = status.ddiCached;
+    final ddiLine = pick(
+      failureFor({PhoneLinkStep.mount}),
+      mounted
+          ? l10n.iosPhoneLinkDdiMountedHint
+          : ddiCached
+          ? l10n.iosPhoneLinkDdiCachedHint
+          : l10n.iosPhoneLinkDdiHint,
+    );
+    final ddiDownloadFailure = failureFor({PhoneLinkStep.downloadDdi});
+    final ddiDownloadLine = pick(ddiDownloadFailure, l10n.iosPhoneLinkDdiDownloadOnlyHint);
 
     return ListPageCard(
       title: l10n.iosPhoneLinkTitle,
@@ -171,9 +183,11 @@ class PhoneLinkSection extends ConsumerWidget {
           trailing: Switch.adaptive(
             value: status.enabled,
             // Off always works; on needs a record (the native side asks first).
-            onChanged: busy || (!status.enabled && !paired)
-                ? null
-                : (on) => run(on ? PhoneLinkStep.enable : PhoneLinkStep.disable),
+            onChanged: feelToggle(
+              busy || (!status.enabled && !paired)
+                  ? null
+                  : (on) => run(on ? PhoneLinkStep.enable : PhoneLinkStep.disable),
+            ),
           ),
         ),
         PhoneStepRow(
@@ -186,19 +200,31 @@ class PhoneLinkSection extends ConsumerWidget {
             onPressed: canCheck ? () => run(PhoneLinkStep.check) : null,
           ),
         ),
-        if (status.enabled && paired)
+        if (status.enabled && paired) ...[
           ListPageRow(
             icon: AppIcons.download,
             title: l10n.iosPhoneLinkDdi,
-            subtitle: l10n.iosPhoneLinkDdiHint,
+            subtitle: ddiLine,
             subtitleMaxLines: 4,
             trailing: mounted
                 ? DoneMark(label: l10n.iosPhoneLinkDdiMounted)
                 : FixButton(
-                    label: l10n.iosPhoneLinkDdiPrepare,
+                    label: ddiCached ? l10n.iosPhoneLinkDdiMount : l10n.iosPhoneLinkDdiPrepare,
                     onPressed: canCheck ? () => run(PhoneLinkStep.mount) : null,
                   ),
           ),
+          if (!mounted && (!ddiCached || ddiDownloadFailure.isNotEmpty))
+            ListPageRow(
+              icon: AppIcons.fetchModels,
+              title: l10n.iosPhoneLinkDdiDownloadOnly,
+              subtitle: ddiDownloadLine,
+              subtitleMaxLines: 3,
+              trailing: FixButton(
+                label: l10n.iosPhoneLinkDdiDownload,
+                onPressed: canCheck ? () => run(PhoneLinkStep.downloadDdi) : null,
+              ),
+            ),
+        ],
         if (faulted)
           ListPageRow(
             icon: AppIcons.warning,
@@ -230,6 +256,7 @@ class PhoneLinkExtrasSection extends ConsumerWidget {
   static Future<void> _clear(BuildContext context, PhoneLinkController link) async {
     final l10n = context.l10n;
     if (!await confirmDelete(context, title: l10n.iosPhoneLinkClearConfirm, body: l10n.iosPhoneLinkClearHint)) return;
+    Feel.thud();
     await link.run(PhoneLinkStep.clearPairing);
   }
 
@@ -255,7 +282,9 @@ class PhoneLinkExtrasSection extends ConsumerWidget {
           subtitleMaxLines: 4,
           trailing: Switch.adaptive(
             value: status.xctestEnabled,
-            onChanged: busy ? null : (on) => unawaited(link.run(on ? PhoneLinkStep.xctestOn : PhoneLinkStep.xctestOff)),
+            onChanged: feelToggle(
+              busy ? null : (on) => unawaited(link.run(on ? PhoneLinkStep.xctestOn : PhoneLinkStep.xctestOff)),
+            ),
           ),
         ),
         if (status.xctestEnabled)

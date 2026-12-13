@@ -13,18 +13,23 @@ const _repo = GitHubRepo('octo', 'app');
 const _git = WorkspaceGit(branch: 'feat/x', head: _repo, bases: [_repo]);
 
 Map<String, Object?> _pull({
+  int number = 12,
   String state = 'open',
   bool draft = false,
   String? mergedAt,
+  String updated = '2026-11-29T10:00:00Z',
+  String label = 'octo:feat/x',
+  String sha = 'abc123',
   List<Object?> reviewers = const [],
 }) => {
-  'number': 12,
+  'number': number,
   'title': 'Add the PR row',
-  'html_url': 'https://github.com/octo/app/pull/12',
+  'html_url': 'https://github.com/octo/app/pull/$number',
   'state': state,
   'draft': draft,
   'merged_at': mergedAt,
-  'head': {'ref': 'feat/x', 'sha': 'abc123'},
+  'updated_at': updated,
+  'head': {'ref': label.split(':').last, 'label': label, 'sha': sha},
   'base': {'ref': 'main'},
   'requested_reviewers': reviewers,
   'requested_teams': <Object?>[],
@@ -142,20 +147,90 @@ void main() {
   });
 
   test('a draft, and a review still asked for', () async {
-    final routes = _openRoutes(
-      pulls: [
-        _pull(
-          draft: true,
-          reviewers: [
-            {'login': 'b'},
-          ],
-        ),
+    final draft = _pull(
+      draft: true,
+      reviewers: [
+        {'login': 'b'},
       ],
-    )..['/pulls/12/reviews'] = (_) => <Object?>[];
+    );
+    final routes = {
+      ..._openRoutes(pulls: [draft]),
+      '/pulls/12': (_) => {...draft, 'mergeable_state': 'blocked'},
+      '/pulls/12/reviews': (_) => <Object?>[],
+    };
     final pull = (await GitHubPulls(_github(routes)).find(_git))!;
     expect(pull.state, PullState.draft);
     expect(pull.review, ReviewDecision.required);
   });
+
+  test('a push after the list uses the head and metadata of the PR detail', () async {
+    final seen = <http.Request>[];
+    final detail = _pull(
+      sha: 'new456',
+      draft: true,
+      reviewers: [
+        {'login': 'b'},
+      ],
+    );
+    final routes = {
+      ..._openRoutes(),
+      '/pulls/12': (_) => {...detail, 'title': 'Amended work', 'mergeable_state': 'dirty'},
+      '/commits/new456/check-runs': (_) => {
+        'check_runs': [
+          {'name': 'new check', 'status': 'completed', 'conclusion': 'failure'},
+        ],
+      },
+      '/commits/new456/status': (_) => {
+        'statuses': [
+          {'context': 'new status', 'state': 'success'},
+        ],
+      },
+      '/pulls/12/reviews': (_) => <Object?>[],
+    };
+    final pull = (await GitHubPulls(_github(routes, seen: seen)).find(_git))!;
+    expect(
+      (pull.title, pull.state, pull.review, pull.merge),
+      ('Amended work', PullState.draft, ReviewDecision.required, MergeState.conflicts),
+    );
+    expect(
+      [for (final c in pull.checks) (c.name, c.outcome)],
+      [('new check', CheckOutcome.failed), ('new status', CheckOutcome.passed)],
+    );
+    expect(seen.where((r) => r.url.path.contains('/commits/abc123/')), isEmpty);
+  });
+
+  for (final merged in [false, true]) {
+    test('the PR closed after the list (merged: $merged)', () async {
+      final seen = <http.Request>[];
+      final routes = _openRoutes()
+        ..['/pulls/12'] = (_) => _pull(state: 'closed', mergedAt: merged ? '2026-11-30T00:00:00Z' : null);
+      final pull = (await GitHubPulls(_github(routes, seen: seen)).find(_git))!;
+      expect(pull.state, merged ? PullState.merged : PullState.closed);
+      expect(pull.checks, isEmpty);
+      expect(seen.map((r) => r.url.path), ['/repos/octo/app/pulls', '/repos/octo/app/pulls/12']);
+    });
+  }
+
+  test('a just-closed PR is ranked by its detail among the closed candidates', () async {
+    final routes = _openRoutes(
+      pulls: [
+        _pull(number: 13, state: 'closed', updated: '2026-11-29T12:00:00Z'),
+        _pull(updated: '2026-11-29T10:00:00Z'),
+      ],
+    )..['/pulls/12'] = (_) => _pull(state: 'closed', updated: '2026-11-29T14:00:00Z');
+    final pull = (await GitHubPulls(_github(routes)).find(_git))!;
+    expect((pull.number, pull.state), (12, PullState.closed));
+  });
+
+  for (final (code, failure) in [(404, GitHubFailure.notFound), (503, GitHubFailure.unavailable)]) {
+    test('a failed detail read keeps its GitHub failure ($code)', () async {
+      final routes = _openRoutes()..['/pulls/12'] = (_) => http.Response('{}', code);
+      await expectLater(
+        GitHubPulls(_github(routes)).find(_git),
+        throwsA(isA<GitHubException>().having((e) => e.failure, 'failure', failure)),
+      );
+    });
+  }
 
   test('no PR on the branch is null; a fork falls back from a private parent', () async {
     expect(
@@ -197,6 +272,145 @@ void main() {
     expect(pull?.repo, const GitHubRepo('up', 'app'));
     expect(pull?.state, PullState.merged);
     expect(seen.last.queryParameters['head'], 'octo:feat/x');
+  });
+
+  test("an open PR on origin wins over the upstream's older closed one", () async {
+    const fork = WorkspaceGit(branch: 'feat/x', head: _repo, bases: [GitHubRepo('up', 'app'), _repo]);
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/repos/up/app/pulls') {
+        return http.Response(jsonEncode([_pull(number: 3, state: 'closed', updated: '2026-01-01T00:00:00Z')]), 200);
+      }
+      if (path.startsWith('/repos/octo/app')) {
+        final route = _openRoutes()[path.replaceFirst('/repos/octo/app', '')];
+        if (route != null) return http.Response(jsonEncode(route(request)), 200);
+      }
+      return http.Response('', 404);
+    });
+    final pull = (await GitHubPulls(client).find(fork))!;
+    expect((pull.number, pull.repo, pull.state), (12, _repo, PullState.open));
+  });
+
+  test("only PRs whose head is the branch count, whatever GitHub lists", () async {
+    final pulls = GitHubPulls(
+      _github({
+        '/pulls': (_) => [_pull(label: 'someone:feat/x'), _pull(label: 'octo:feat/other')],
+        '': (_) => {'fork': false},
+      }),
+    );
+    expect(await pulls.find(_git), isNull);
+  });
+
+  test("a closed PR shows only when it has the branch's commit", () async {
+    const ahead = WorkspaceGit(branch: 'feat/x', head: _repo, bases: [_repo], sha: 'new999');
+    const behind = WorkspaceGit(branch: 'feat/x', head: _repo, bases: [_repo], sha: 'old111');
+    final routes = <String, Object? Function(http.Request)>{
+      '/pulls': (_) => [_pull(number: 9, state: 'closed', mergedAt: '2026-11-01T00:00:00Z', sha: 'merged9')],
+      '/pulls/9/commits': (_) => [
+        {'sha': 'old111'},
+        {'sha': 'merged9'},
+      ],
+      '': (_) => {'fork': false},
+    };
+    // New work on a reused branch name: that old PR is not its.
+    expect(await GitHubPulls(_github(routes)).find(ahead), isNull);
+    // Behind what was merged (GitHub updated the branch): still its PR.
+    expect((await GitHubPulls(_github(routes)).find(behind))?.state, PullState.merged);
+    // The head itself needs no more asking.
+    final seen = <http.Request>[];
+    const exact = WorkspaceGit(branch: 'feat/x', head: _repo, bases: [_repo], sha: 'merged9');
+    expect((await GitHubPulls(_github(routes, seen: seen)).find(exact))?.number, 9);
+    expect(seen, hasLength(1));
+    // An exact head counts however many older PRs the name had.
+    final many = {
+      ...routes,
+      '/pulls': (_) => [
+        for (var n = 1; n <= 4; n++)
+          _pull(number: n, state: 'closed', updated: '2026-11-0${5 - n}T00:00:00Z', sha: n == 4 ? 'merged9' : 'x$n'),
+      ],
+      for (var n = 1; n <= 3; n++) '/pulls/$n/commits': (_) => <Object?>[],
+    };
+    expect((await GitHubPulls(_github(many)).find(exact))?.number, 4);
+    // Still newest first: a newer PR that has the commit wins over an older one headed at it.
+    final newer = {
+      ...routes,
+      '/pulls': (_) => [
+        _pull(number: 20, state: 'closed', updated: '2026-11-20T00:00:00Z', sha: 'later'),
+        _pull(number: 10, state: 'closed', updated: '2026-11-10T00:00:00Z', sha: 'merged9'),
+      ],
+      '/pulls/20/commits': (_) => [
+        {'sha': 'merged9'},
+        {'sha': 'later'},
+      ],
+    };
+    expect((await GitHubPulls(_github(newer)).find(exact))?.number, 20);
+  });
+
+  test("a gh-checked-out PR by its number, unless it is closed without the branch's commit", () async {
+    const pinned = WorkspaceGit(branch: 'pr-12', head: _repo, bases: [_repo], pinned: (repo: _repo, number: 12));
+    final asked = <http.Request>[];
+    expect((await GitHubPulls(_github(_openRoutes(), seen: asked)).find(pinned))?.number, 12);
+    expect(asked.every((r) => r.url.path != '/repos/octo/app/pulls'), isTrue);
+    expect(asked.where((r) => r.url.path == '/repos/octo/app/pulls/12'), hasLength(1));
+
+    const moved = WorkspaceGit(
+      branch: 'feat/x',
+      head: _repo,
+      bases: [_repo],
+      sha: 'new999',
+      pinned: (repo: _repo, number: 9),
+    );
+    final routes = <String, Object? Function(http.Request)>{
+      '/pulls/9': (_) => _pull(number: 9, state: 'closed', sha: 'old'),
+      '/pulls/9/commits': (_) => [
+        {'sha': 'old'},
+      ],
+    };
+    // Past PR 9: the branch's open PR is looked for as usual.
+    final open = _openRoutes()..addAll(routes);
+    expect((await GitHubPulls(_github(open)).find(moved))?.number, 12);
+  });
+
+  test("a fork's old closed PR does not stop the look on its parent", () async {
+    const git = WorkspaceGit(branch: 'feat/x', head: _repo, bases: [_repo], sha: 'new999');
+    final client = MockClient((request) async {
+      final body = switch (request.url.path) {
+        '/repos/octo/app/pulls' => [_pull(number: 8, state: 'closed', sha: 'old')],
+        '/repos/octo/app/pulls/8/commits' => [
+          {'sha': 'old'},
+        ],
+        '/repos/octo/app' => {
+          'fork': true,
+          'parent': {'full_name': 'up/app'},
+        },
+        '/repos/up/app/pulls' => [_pull(number: 42)],
+        '/repos/up/app/pulls/42' => _pull(number: 42),
+        _ => null,
+      };
+      if (body != null) return http.Response(jsonEncode(body), 200);
+      // The parent's checks and reviews: nothing to report.
+      return http.Response(request.url.path.endsWith('/reviews') ? '[]' : '{}', 200);
+    });
+    final pull = await GitHubPulls(client).find(git);
+    expect((pull?.number, pull?.repo), (42, const GitHubRepo('up', 'app')));
+  });
+
+  test("a closed PR's commits are read past the first page", () async {
+    const git = WorkspaceGit(branch: 'feat/x', head: _repo, bases: [_repo], sha: 'c150');
+    final pages = <String>[];
+    final routes = <String, Object? Function(http.Request)>{
+      '/pulls': (_) => [_pull(number: 9, state: 'closed', mergedAt: '2026-11-01T00:00:00Z', sha: 'c200')],
+      '/pulls/9/commits': (request) {
+        final page = int.parse(request.url.queryParameters['page']!);
+        pages.add('$page');
+        return [
+          for (var i = (page - 1) * 100 + 1; i <= (page * 100).clamp(0, 200); i++) {'sha': 'c$i'},
+        ];
+      },
+      '': (_) => {'fork': false},
+    };
+    expect((await GitHubPulls(_github(routes)).find(git))?.state, PullState.merged);
+    expect(pages, ['1', '2']);
   });
 
   test('an unchanged answer comes back from the cache on 304', () async {

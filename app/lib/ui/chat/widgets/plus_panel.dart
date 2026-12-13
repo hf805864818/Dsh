@@ -1,5 +1,4 @@
-// The composer's ＋ panel (docs/design/settings-ia.md §4.4, media-generation
-// §4.2): the attachment tiles (相册 · 拍照 · 文件, and 生成 where the host can
+// The composer's ＋ panel: the attachment tiles (相册 · 拍照 · 文件, and 生成 where the host can
 // generate), then what applies to this conversation (本对话: permissions and
 // plan mode) and, while phone control is on, how it confirms.
 //
@@ -18,9 +17,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../plugins/native/native_model.dart';
 import '../../../plugins/native/native_state.dart';
@@ -312,7 +311,7 @@ class _PlanModeRowState extends ConsumerState<PlanModeRow> {
 
   Future<void> _togglePlan(bool next) async {
     if (_busy) return;
-    HapticFeedback.selectionClick();
+    Feel.toggle(next);
     setState(() {
       _busy = true;
       _plan = next;
