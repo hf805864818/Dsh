@@ -1,1 +1,0 @@
-export '../../themes/palette.dart';
