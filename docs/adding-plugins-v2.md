@@ -213,7 +213,7 @@ workflow 触发路径   tooling/ios/host-helper/**
 
 ```text
 docs/design/native-plugins.md        原生接缝与 ui.json 能力
-docs/design/plugin-market.md         市场格式、sidecar、提交流程
+docs/design/plugin-seams.md            市场格式、sidecar、提交流程
 docs/design/plugin-platform.md       插件平台约定
 ```
 
