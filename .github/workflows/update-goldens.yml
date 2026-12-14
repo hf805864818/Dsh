@@ -70,7 +70,7 @@ jobs:
           set -euo pipefail
           files="${{ inputs.paths }}"
           if [ -z "$files" ]; then
-            files=$(find test -name '*golden*_test.dart' | tr '\n' ' ')
+            files=$(grep -rl matchesGoldenFile test --include='*.dart' | tr '\n' ' ')
           fi
           echo "regenerating: $files"
           flutter test --update-goldens $files
