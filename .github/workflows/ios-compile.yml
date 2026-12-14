@@ -111,6 +111,7 @@ jobs:
           path: ~/flutter-ios-sdk
           key: ${{ runner.os }}-${{ runner.arch }}-flutter-${{ env.FLUTTER_VERSION }}-${{ env.FLUTTER_SHA256 }}
 
+      - name: Install Flutter SDK
         if: steps.flutter-sdk.outputs.cache-hit != 'true'
         run: |
           archive="flutter_macos_arm64_${FLUTTER_VERSION}-stable.zip"

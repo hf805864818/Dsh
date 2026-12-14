@@ -456,7 +456,7 @@ class DshConnection {
 
   /// POSTs a file body without holding it in memory (used for large
   /// `session/uploadFileBinary` attachments). The stream is consumed once.
-  Future<DshHttpResponse> postStream(
+  Future<DshHttpResponse> postFileStream(
     String path,
     Stream<List<int>> body, {
     required int contentLength,

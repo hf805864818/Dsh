@@ -565,7 +565,7 @@ class DshClient {
     }
     final file = File(filePath);
     final length = await file.length();
-    final response = await carrier.connection.postStream(
+    final response = await carrier.connection.postFileStream(
       _fileUploadBinaryPath,
       file.openRead(),
       contentLength: length,
