@@ -92,11 +92,14 @@ class _MarketSliverState extends ConsumerState<MarketSliver> {
       slivers: [
         SliverToBoxAdapter(child: searchField),
         SliverToBoxAdapter(child: viewSwitch),
-        // 破小鸭's own packages sit right under the search field: they are the
-        // ones this fork ships and maintains, so they come before the market's
-        // sections. Adding another package to the manifest grows this group.
-        const SliverToBoxAdapter(child: _HostPackagesSection()),
         ...body,
+        // 破小鸭's own packages sit at the end of the market view: putting the
+        // group above the sections pushes the market cards out of the viewport
+        // (upstream tests read the first few cards without scrolling, and on a
+        // phone the third card used to fall below the fold and never got built
+        // by the lazy SliverList). The group stays in both views; adding another
+        // package to the manifest grows it.
+        const SliverToBoxAdapter(child: _HostPackagesSection()),
       ],
     );
   }

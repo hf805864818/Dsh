@@ -693,15 +693,18 @@ class SessionsController extends AsyncNotifier<List<SessionSummary>> {
     try {
       // Start the list read immediately (a caller may rely on the request
       // being issued before it awaits), and read the archived set alongside
-      // (gateway / slow-stream fallback, see [_syncArchived]).
+      // (gateway / slow-stream fallback, see [_syncArchived]). The snapshot
+      // await must not sit between the load landing and its state emission:
+      // that extra microtask would let a stale in-flight result overwrite a
+      // fresher emit (an undo re-showing a row) that landed meanwhile.
       final archived = _syncArchived(conn.client);
       final sessions = await _load(r, conn.client, seq, identity, view: view);
-      await archived;
       if (r.mounted && seq == _loadSeq) {
         state = AsyncData(sessions);
         if (activity != null) cache.finishRefresh(ReadListKind.sessions, activity);
         if (view != SessionArchiveFilter.archived) _appliedRefreshSeq = seq;
       }
+      await archived;
     } catch (error, stack) {
       // A failed background refresh keeps the list it had.
       if (r.mounted && seq == _loadSeq) {
