@@ -4,6 +4,19 @@ import { promisify } from 'node:util';
 import { spawnPluginCommand } from './command-router.mjs';
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
+
+// Last-resort engine guards: a buggy plugin must never kill the whole engine.
+// Without these, any uncaught throw or unhandled rejection inside a plugin's
+// fire-and-forget promise chain exits Node (default unhandled-rejections=throw).
+if (!process[Symbol.for('dsh.go.plugin-guards')]) {
+  process[Symbol.for('dsh.go.plugin-guards')] = true;
+  process.on('uncaughtException', error => {
+    console.error('[dsh-plugin-guard] uncaughtException:', error?.stack ?? error);
+  });
+  process.on('unhandledRejection', reason => {
+    console.error('[dsh-plugin-guard] unhandledRejection:', reason?.stack ?? reason);
+  });
+}
 const unsupported = detail => { throw failure('ERR_OHOS_PROCESS_OPTION', `${detail} 在 App 内命令后端不可用；可连接电脑执行`); };
 const validText = (value, label) => {
   if (typeof value !== 'string' || value.includes('\0')) throw new TypeError(`${label} must be a NUL-free string`);
@@ -60,7 +73,19 @@ export function createChildProcessFacade(spawnJob) {
       stdio: { stdin: io[0], stdout: io[1] === 'ignore' ? { maxBytes: 0 } : io[1],
         stderr: io[2] === 'ignore' ? { maxBytes: 0 } : io[2] } };
     let job, timer, emittedError = false;
-    const report = error => { if (!emittedError) { emittedError = true; child.emit('error', error); } };
+    const report = error => {
+      if (emittedError) return;
+      emittedError = true;
+      // A caller without an 'error' listener turns this emit into a fatal
+      // uncaught exception and kills the whole engine. Plugin update checks and
+      // similar fire-and-forget spawns routinely skip the listener, so log and
+      // fall through to the exit event instead of taking Node down.
+      if (child.listenerCount('error') === 0) {
+        console.error('[dsh-plugin-guard] spawn failed without an error listener:', error?.code ?? '', error?.message ?? error);
+        return;
+      }
+      child.emit('error', error);
+    };
     const abort = () => {
       if (child.kill(options.killSignal ?? 'SIGTERM')) report(Object.assign(
         failure('ABORT_ERR', 'The operation was aborted'), { name: 'AbortError', cause: options.signal.reason }));
