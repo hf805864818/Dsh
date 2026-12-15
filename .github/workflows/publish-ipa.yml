@@ -118,7 +118,7 @@ jobs:
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release upload "$TAG" DSH-Go-unsigned.ipa --clobber --repo "$REPO"
           else
-            gh release create "$TAG" --repo "$REPO" --title "DSH Go ${TAG}" --latest=false \
+            gh release create "$TAG" --repo "$REPO" --title "DSH Go ${TAG}" --latest=true \
               --notes "IPA built from ${SHA} (run ${RUN_ID}), ad-hoc signed with Runner.entitlements for TrollStore."
             gh release upload "$TAG" DSH-Go-unsigned.ipa --clobber --repo "$REPO"
           fi
