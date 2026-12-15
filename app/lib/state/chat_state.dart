@@ -1832,16 +1832,18 @@ class ChatController extends Notifier<ChatState> {
       // its normal tools instead of guessing host paths.
       if (!kIsWeb && Platform.isIOS && LocalPaths.workspace.isNotEmpty) {
         try {
-          final mirrorDir = Directory('/attachments');
+          final mirrorDir = Directory('${LocalPaths.workspace}/attachments');
           await mirrorDir.create(recursive: true);
-          final safeName = attachment.name.replaceAll(RegExp(r'[/\\:]'), '_');
-          final mirror = File('/');
-          if (attachment.bytes case final bytes?) {
-            await mirror.writeAsBytes(bytes, flush: true);
+          final safeName = attachment.name.replaceAll(RegExp(r'[/\\:]+'), '_');
+          final mirror = File('${mirrorDir.path}/$safeName');
+          if (attachment.bytes.isNotEmpty) {
+            await mirror.writeAsBytes(attachment.bytes, flush: true);
           } else if (attachment.path case final source?) {
             await File(source).copy(mirror.path);
+          } else {
+            throw StateError('attachment has neither bytes nor a path');
           }
-          paths.add('/workspace/attachments/');
+          paths.add('/workspace/attachments/$safeName');
         } catch (_) {
           // Mirroring is best-effort: the staged receipt still carries the
           // content for flows that read it engine-side.
