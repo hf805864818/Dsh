@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import '../runtime/local_paths.dart';
 
 import 'package:clock/clock.dart' show clock;
 import 'package:crypto/crypto.dart' show sha256;
@@ -1822,6 +1825,28 @@ class ChatController extends Notifier<ChatState> {
     for (final attachment in attachments) {
       if (attachment.isImage != images) continue;
       _requireCurrent(operation);
+      // iOS: the local engine stores staged attachments in the app sandbox
+      // (/private/var/...), which the proot shell cannot see. Mirror every
+      // file into the runtime workspace (mounted as /workspace in the guest)
+      // and point the model at the guest path, so it can open the file with
+      // its normal tools instead of guessing host paths.
+      if (!kIsWeb && Platform.isIOS && LocalPaths.workspace.isNotEmpty) {
+        try {
+          final mirrorDir = Directory('/attachments');
+          await mirrorDir.create(recursive: true);
+          final safeName = attachment.name.replaceAll(RegExp(r'[/\\:]'), '_');
+          final mirror = File('/');
+          if (attachment.bytes case final bytes?) {
+            await mirror.writeAsBytes(bytes, flush: true);
+          } else if (attachment.path case final source?) {
+            await File(source).copy(mirror.path);
+          }
+          paths.add('/workspace/attachments/');
+        } catch (_) {
+          // Mirroring is best-effort: the staged receipt still carries the
+          // content for flows that read it engine-side.
+        }
+      }
       try {
         if (attachment.path case final path?) {
           // A large file stays on disk: the upload streams it in chunks and
